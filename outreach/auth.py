@@ -21,7 +21,7 @@ from starlette.responses import JSONResponse, RedirectResponse, Response
 from .config import settings
 
 PUBLIC_PREFIXES = ("/login", "/auth/", "/logout", "/o/", "/c/", "/api/tick", "/mcp/", "/static/", "/healthz",
-                   "/favicon.ico")
+                   "/favicon.ico", "/.well-known/")
 GOOGLE_AUTH = "https://accounts.google.com/o/oauth2/v2/auth"
 GOOGLE_TOKEN = "https://oauth2.googleapis.com/token"
 
