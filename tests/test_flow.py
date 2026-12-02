@@ -73,6 +73,18 @@ def test_review_approve_and_send_with_rotation(client, smtp_sink):
     STATE["msgs"] = msgs
 
 
+def test_test_copies_send_even_in_dry_run(smtp_sink, monkeypatch):
+    """DRY_RUN blocks founder emails but never the [TEST] copy to your own inbox."""
+    monkeypatch.setattr(settings, "dry_run", True)
+    before = len(smtp_sink.messages)
+    eid = STATE["ids"]["asha@example.com"]
+    assert engine.send_test(eid)["ok"]
+    assert len(smtp_sink.messages) == before + 1
+    last = email.message_from_bytes(smtp_sink.messages[-1])
+    assert last["To"] == "official@gmail.com" and last["Subject"].startswith("[TEST]")
+    assert engine.send_test(eid, to="stranger@example.com")["ok"] is False  # never to anyone else
+
+
 def test_atomic_claim_and_lock():
     fay = STATE["ids"]["fay@example.com"]
     assert db.try_lock("x", 60) and not db.try_lock("x", 60)

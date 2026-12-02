@@ -138,9 +138,13 @@ def smtp_connect(account: Account) -> smtplib.SMTP:
     return s
 
 
-def send(msg: EmailMessage, account: Account) -> str:
-    """Send and return the Message-ID. Honours DRY_RUN."""
-    if settings.dry_run:
+def send(msg: EmailMessage, account: Account, *, own_inbox: bool = False) -> str:
+    """Send and return the Message-ID.
+
+    DRY_RUN skips real sends to founders. `own_inbox=True` is for mail that only
+    ever goes to your own mailboxes (test copies, seed tests); it is always sent,
+    so you can check real delivery while still rehearsing."""
+    if settings.dry_run and not own_inbox:
         return msg["Message-ID"]
     with smtp_connect(account) as s:
         s.send_message(msg)
