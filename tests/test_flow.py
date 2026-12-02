@@ -202,6 +202,14 @@ def test_mcp_http(client):
     assert _rpc(client, "nope/method").json()["error"]["code"] == -32601
 
 
+def test_well_known_is_plain_404_for_connector_discovery(client, monkeypatch):
+    monkeypatch.setattr(settings, "google_client_id", "cid")
+    for path in ("/.well-known/oauth-protected-resource", "/.well-known/oauth-protected-resource/mcp/mcptoken123",
+                 "/.well-known/oauth-authorization-server"):
+        r = client.get(path, follow_redirects=False)
+        assert r.status_code == 404 and r.headers["content-type"].startswith("application/json")
+
+
 def test_login_required(client, monkeypatch):
     monkeypatch.setattr(settings, "google_client_id", "cid")
     monkeypatch.setattr(settings, "google_client_secret", "sec")

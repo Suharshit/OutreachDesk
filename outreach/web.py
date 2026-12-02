@@ -54,7 +54,7 @@ class EnsureDb(BaseHTTPMiddleware):
 
     async def dispatch(self, request: Request, call_next):
         path = request.url.path
-        if path.startswith(("/static/", "/healthz", "/login", "/auth/", "/logout", "/favicon.ico")):
+        if path.startswith(("/static/", "/healthz", "/login", "/auth/", "/logout", "/favicon.ico", "/.well-known/")):
             return await call_next(request)
         if not storage_ready():
             return HTMLResponse(SETUP_HTML, status_code=503)
@@ -485,6 +485,14 @@ def api_tick(request: Request, key: str = "", inbox: int = 0):
 
 
 # ------------------------------------------------- MCP connector (hosted)
+
+@app.api_route("/.well-known/{rest:path}", methods=["GET", "HEAD"])
+def well_known(rest: str):
+    """Claude's connector first looks for OAuth metadata here. The connector uses
+    the secret in its URL instead of OAuth, so answer a plain JSON 404 (a redirect
+    to the HTML login page makes the client give up with "couldn't reach")."""
+    return JSONResponse({"error": "not found"}, status_code=404)
+
 
 @app.post("/mcp/{token}")
 async def mcp_endpoint(request: Request, token: str):
