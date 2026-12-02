@@ -6,7 +6,6 @@ import logging
 import random
 import secrets
 import threading
-import time as _time
 from datetime import datetime, timedelta
 
 import httpx
@@ -96,7 +95,9 @@ def _campaign(cid: int) -> dict:
 
 
 def send_email(email_id: int) -> dict:
-    """Send one approved email now (respects caps, ignores window/gap)."""
+    """Send one approved email now (respects caps, ignores window/gap).
+    The status flip approved -> sending is atomic, so two workers can never
+    send the same email."""
     with _send_lock:
         e = db.row("SELECT * FROM emails WHERE id=?", (email_id,))
         if not e:
@@ -113,9 +114,11 @@ def send_email(email_id: int) -> dict:
         if not acc:
             return {"ok": False, "error": "no sending capacity left today" if not e["sender_account"]
                     else f"{e['sender_account']} has no capacity left today"}
+        claimed = db.row("UPDATE emails SET status='sending', updated_at=? WHERE id=? AND status='approved' RETURNING id",
+                         (db.iso(), email_id))
+        if not claimed:
+            return {"ok": False, "error": "already being sent"}
         camp = _campaign(e["campaign_id"])
-        with db.db() as conn:
-            conn.execute("UPDATE emails SET status='sending', updated_at=? WHERE id=?", (db.iso(), email_id))
         try:
             msg = mailer.build_message(e, acc, track_opens=bool(camp.get("track_opens")),
                                        track_clicks=bool(camp.get("track_clicks")))
@@ -135,6 +138,19 @@ def send_email(email_id: int) -> dict:
             db.add_event(conn, email_id, "sent", f"from {acc.email}" + (" (DRY RUN)" if settings.dry_run else ""))
         log.info("Sent #%s to %s from %s", email_id, e["to_email"], acc.email)
         return {"ok": True, "from": acc.email, "message_id": message_id}
+
+
+def recover_stuck(minutes: int = 10) -> int:
+    """An email left in 'sending' (process killed mid-send) becomes 'failed'.
+    It may or may not have gone out, so it is never retried automatically."""
+    cutoff = db.iso(db.utcnow() - timedelta(minutes=minutes))
+    stuck = db.rows("SELECT id FROM emails WHERE status='sending' AND updated_at<?", (cutoff,))
+    for r in stuck:
+        with db.tx() as conn:
+            conn.execute("UPDATE emails SET status='failed', error=?, updated_at=? WHERE id=? AND status='sending'",
+                         ("Interrupted while sending. Check the account's Sent folder before retrying.", db.iso(), r["id"]))
+            db.add_event(conn, r["id"], "failed", "interrupted while sending")
+    return len(stuck)
 
 
 def send_test(email_id: int, to: str | None = None) -> dict:
@@ -167,20 +183,50 @@ def next_queued() -> list[dict]:
 
 def tick() -> dict | None:
     """One scheduler step: send at most one email if everything allows it."""
-    if is_paused() or not in_send_window():
+    if not in_send_window() or is_paused():
         return None
     nxt = next_send_at()
     if nxt and db.utcnow() < nxt:
         return None
-    for e in next_queued():
-        if e["sender_account"] and not pick_account(e["sender_account"]):
-            continue  # this one waits for its specific account
-        if not e["sender_account"] and not pick_account():
-            return None  # every account is at its cap
-        result = send_email(e["id"])
-        schedule_next_gap()
-        return result
-    return None
+    if not db.try_lock("send", 180):
+        return None  # another worker / cron call is sending right now
+    try:
+        for e in next_queued():
+            if e["sender_account"] and not pick_account(e["sender_account"]):
+                continue  # this one waits for its specific account
+            if not e["sender_account"] and not pick_account():
+                return None  # every account is at its cap
+            result = send_email(e["id"])
+            schedule_next_gap()
+            return result
+        return None
+    finally:
+        db.unlock("send")
+
+
+def inbox_check_due() -> bool:
+    last = db.parse_iso(db.kv_get("last_inbox_check"))
+    return not last or db.utcnow() - last > timedelta(minutes=settings.inbox_check_minutes)
+
+
+def run_cycle(check_inbox: bool | None = None) -> dict:
+    """Everything one cron call (hosted) or one worker loop (local) does."""
+    out: dict = {"at": db.iso()}
+    out["recovered"] = recover_stuck()
+    out["send"] = tick()
+    if check_inbox or (check_inbox is None and inbox_check_due()):
+        if db.try_lock("inbox", 240):
+            try:
+                db.kv_set("last_inbox_check", db.iso())  # set first so a slow check is not repeated
+                out["inbox"] = inbox.check_all_mailboxes()
+                out["seed_updates"] = inbox.check_seed_tests()
+            finally:
+                db.unlock("inbox")
+    try:
+        out["tracking"] = sync_tracking()
+    except Exception as ex:  # noqa: BLE001
+        out["tracking"] = {"error": str(ex)}
+    return out
 
 
 # --------------------------------------------------------------- seed tests
@@ -247,7 +293,11 @@ def record_tracking(token: str, kind: str, detail: str = "", user_agent: str = "
 def sync_tracking() -> dict:
     """Pull new open/click events from the Cloudflare worker."""
     base = settings.tracking_base_url
-    if not settings.tracking_enabled or "127.0.0.1" in base or "localhost" in base:
+    if (not settings.tracking_enabled or "127.0.0.1" in base or "localhost" in base
+            or (settings.app_base_url and base == settings.app_base_url)):
+        return {"skipped": True}  # tracking is served by this app itself
+    last = db.parse_iso(db.kv_get("last_tracking_sync"))
+    if last and db.utcnow() - last < timedelta(minutes=settings.tracking_sync_minutes):
         return {"skipped": True}
     after = int(db.kv_get("tracking_after", "0") or 0)
     pulled = 0
@@ -272,31 +322,18 @@ def sync_tracking() -> dict:
 # ------------------------------------------------------------------ worker
 
 class Worker(threading.Thread):
+    """Local mode only: calls run_cycle() every 15 seconds while the app runs.
+    On Vercel there is no worker; an external cron calls /api/tick instead."""
+
     def __init__(self) -> None:
         super().__init__(daemon=True, name="outreach-worker")
         self.stop_event = threading.Event()
-        self._last_inbox = 0.0
-        self._last_sync = 0.0
 
     def run(self) -> None:
         log.info("Background worker started")
         while not self.stop_event.is_set():
             try:
-                tick()
+                run_cycle()
             except Exception as ex:  # noqa: BLE001
-                log.exception("tick failed: %s", ex)
-            now = _time.monotonic()
-            if now - self._last_sync > settings.tracking_sync_minutes * 60:
-                self._last_sync = now
-                try:
-                    sync_tracking()
-                except Exception as ex:  # noqa: BLE001
-                    log.warning("tracking sync failed: %s", ex)
-            if now - self._last_inbox > settings.inbox_check_minutes * 60:
-                self._last_inbox = now
-                try:
-                    inbox.check_all_mailboxes()
-                    inbox.check_seed_tests()
-                except Exception as ex:  # noqa: BLE001
-                    log.warning("inbox check failed: %s", ex)
+                log.exception("cycle failed: %s", ex)
             self.stop_event.wait(15)

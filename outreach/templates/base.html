@@ -20,6 +20,7 @@
     <input type="hidden" name="back_to" value="{{ here }}">
     <button class="btn small">Check replies &amp; tracking now</button>
   </form>
+  {% if user %}<span class="small" style="color:#cbd5e1">{{ user }} · <a href="/logout" style="color:#cbd5e1">Sign out</a></span>{% endif %}
 </header>
 {% if paused %}<div class="banner warn">Sending is paused. Approved emails wait in the queue. <form method="post" action="/resume" class="inline"><button class="btn small">Resume</button></form></div>{% endif %}
 {% if settings.dry_run %}<div class="banner info">DRY_RUN is on: nothing is really sent. Set DRY_RUN=false in .env when ready.</div>{% endif %}

@@ -1,0 +1,28 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Sign in · Outreach Desk</title>
+<link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+<main style="max-width:460px;margin-top:10vh">
+  <div class="card">
+    <h1>Outreach Desk</h1>
+    {% if error %}<div class="warnlist">{{ error }}</div>{% endif %}
+    {% if configured %}
+      <p class="muted">Private tool. Only {{ allowed|join(', ') }} can sign in.</p>
+      <a class="btn" href="/auth/google" style="display:inline-block">Sign in with Google</a>
+    {% else %}
+      <p><strong>Sign-in isn't set up yet.</strong> Add these environment variables in Vercel → Project → Settings → Environment Variables, then redeploy:</p>
+      <ul class="small">
+        <li><code>GOOGLE_CLIENT_ID</code> and <code>GOOGLE_CLIENT_SECRET</code> (Google Cloud → APIs &amp; Services → Credentials → OAuth client, type "Web application")</li>
+        <li><code>SESSION_SECRET</code> (any long random string)</li>
+        <li><code>ALLOWED_EMAILS</code> (optional, defaults to <code>OFFICIAL_INBOX</code>)</li>
+      </ul>
+      <p class="small muted">Authorised redirect URI to register in Google: <code>{{ redirect_uri }}</code></p>
+    {% endif %}
+  </div>
+</main>
+</body>
+</html>
