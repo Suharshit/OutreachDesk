@@ -80,6 +80,26 @@ class Settings:
     dry_run: bool = False
     db_path: Path = ROOT / "data" / "outreach.db"
 
+    # ---- hosted mode (Vercel + Neon)
+    database_url: str = ""            # postgres://... ; empty = local SQLite
+    app_base_url: str = ""            # https://outreach-desk.vercel.app
+    allowed_emails: tuple[str, ...] = ()
+    google_client_id: str = ""
+    google_client_secret: str = ""
+    session_secret: str = ""
+    cron_secret: str = ""
+    mcp_token: str = ""
+    on_vercel: bool = False
+    run_worker: bool = True
+
+    @property
+    def is_postgres(self) -> bool:
+        return self.database_url.startswith(("postgres://", "postgresql://"))
+
+    @property
+    def login_required(self) -> bool:
+        return bool(self.google_client_id) or self.on_vercel
+
     def account(self, email: str) -> Account | None:
         email = (email or "").lower()
         for a in self.accounts:
@@ -102,8 +122,12 @@ DAY_NAMES = ["mon", "tue", "wed", "thu", "fri", "sat", "sun"]
 def load_settings() -> Settings:
     accounts_file = Path(_env("ACCOUNTS_FILE", str(ROOT / "accounts.json")))
     accounts: list[Account] = []
-    if accounts_file.exists():
+    raw = []
+    if _env("ACCOUNTS_JSON"):  # hosted: the whole accounts.json content as one env var
+        raw = json.loads(_env("ACCOUNTS_JSON"))
+    elif accounts_file.exists():
         raw = json.loads(accounts_file.read_text(encoding="utf-8"))
+    if raw:
         for item in raw:
             accounts.append(
                 Account(
@@ -121,8 +145,14 @@ def load_settings() -> Settings:
         for d in _env("SEND_DAYS", "Mon,Tue,Wed,Thu,Fri").split(",")
         if d.strip()
     )
+    on_vercel = bool(os.getenv("VERCEL"))
+    database_url = _env("DATABASE_URL") or _env("POSTGRES_URL")
     db_path = Path(_env("DB_PATH", str(ROOT / "data" / "outreach.db")))
-    db_path.parent.mkdir(parents=True, exist_ok=True)
+    if not database_url and not on_vercel:
+        db_path.parent.mkdir(parents=True, exist_ok=True)
+    base_url = _env("APP_BASE_URL").rstrip("/")
+    if not base_url and _env("VERCEL_PROJECT_PRODUCTION_URL"):
+        base_url = "https://" + _env("VERCEL_PROJECT_PRODUCTION_URL")
 
     return Settings(
         timezone=ZoneInfo(_env("APP_TIMEZONE", "Asia/Kolkata")),
@@ -139,13 +169,23 @@ def load_settings() -> Settings:
         send_days=days,
         min_gap_seconds=int(_env("MIN_GAP_SECONDS", "240")),
         max_gap_seconds=int(_env("MAX_GAP_SECONDS", "720")),
-        tracking_base_url=_env("TRACKING_BASE_URL").rstrip("/"),
-        tracking_secret=_env("TRACKING_SECRET"),
+        tracking_base_url=(_env("TRACKING_BASE_URL") or (base_url if on_vercel else "")).rstrip("/"),
+        tracking_secret=_env("TRACKING_SECRET") or (_env("SESSION_SECRET") if on_vercel else ""),
         open_ignore_seconds=int(_env("OPEN_IGNORE_SECONDS", "60")),
         inbox_check_minutes=int(_env("INBOX_CHECK_MINUTES", "10")),
         tracking_sync_minutes=int(_env("TRACKING_SYNC_MINUTES", "2")),
         dry_run=_bool("DRY_RUN", False),
         db_path=db_path,
+        database_url=database_url,
+        app_base_url=base_url,
+        allowed_emails=tuple(e.strip().lower() for e in _env("ALLOWED_EMAILS", _env("OFFICIAL_INBOX")).split(",") if e.strip()),
+        google_client_id=_env("GOOGLE_CLIENT_ID"),
+        google_client_secret=_env("GOOGLE_CLIENT_SECRET"),
+        session_secret=_env("SESSION_SECRET"),
+        cron_secret=_env("CRON_SECRET"),
+        mcp_token=_env("MCP_TOKEN"),
+        on_vercel=on_vercel,
+        run_worker=_bool("RUN_WORKER", not on_vercel),
     )
 
 

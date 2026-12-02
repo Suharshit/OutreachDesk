@@ -1,5 +1,7 @@
 # Outreach Desk
 
+> **Two ways to run it.** *Hosted* (recommended): on Vercel + Neon, open it from any device, sign in with Google, nothing to keep running. See **[Hosted setup](#hosted-setup-vercel--neon)**. *Local*: `python run.py` on your laptop, as described under Setup below.
+
 An in-house cold email desk for the setup in your diagram: three sending Gmail accounts, one official inbox for replies, and Claude to write the personalised emails.
 
 ```
@@ -90,7 +92,7 @@ Restart Claude Desktop. "outreach-desk" should now appear in the tools menu.
 Claude creates the campaign, skips duplicates, suppressed or invalid addresses, and returns any warnings. You then open **Review**, read and edit, click **Send test to me** for one, and **Approve**. The sender handles the rest.
 
 ### 6. Tracking (optional, free): Cloudflare Worker
-Skip this if you only care about replies. You need a free Cloudflare account and Node.js.
+**Hosted on Vercel? Skip this.** The app serves the tracking pixel and links itself. This step is only for local mode. Skip it too if you only care about replies. You need a free Cloudflare account and Node.js.
 ```bash
 cd tracker-worker
 npx wrangler login
@@ -102,6 +104,44 @@ npx wrangler deploy                               # prints https://outreach-trac
 In `.env`, set `TRACKING_BASE_URL` to that URL and `TRACKING_SECRET` to the same random string, then restart. Tick "Track opens/clicks" on the campaigns you want tracked. The app pulls events every 2 minutes.
 
 Click links are signed (HMAC), so the tracker can't be used as an open redirect. It only stores the token, event type, URL, user agent and time.
+
+## Hosted setup (Vercel + Neon)
+
+Everything stays free: Vercel Hobby, Neon Free and cron-job.org. Total time is about 30 minutes.
+
+```
+cron-job.org ──every 2 min, 10:00–18:59 Mon–Fri──▶ /api/tick  (sends ≤1 email, checks replies every 10 min)
+Vercel Cron ──daily 20:00 IST──▶ /api/tick?inbox=1  (evening reply sweep)
+You ──Google sign-in (suharshit123 only)──▶ dashboard / review
+Claude ──connector URL /mcp/<MCP_TOKEN>──▶ add drafts, read stats (no sending)
+Neon Postgres ◀── all data
+```
+
+1. **Neon database.** Sign in at neon.com, create a project (region: AWS Singapore `ap-southeast-1`), and open **Connect**. Copy the **pooled** connection string; its host contains `-pooler`. Then go to Settings → Compute and set the max size to **0.25 CU**. The free plan gives 100 CU-hours a month, and 0.25 CU during your send window uses about half of that.
+2. **Google sign-in.** In console.cloud.google.com, create a project. Under APIs & Services → OAuth consent screen, choose External and add suharshit123@gmail.com as a test user. Then go to Credentials → Create credentials → OAuth client ID → Web application. For the authorised redirect URI, enter `https://<your-app>.vercel.app/auth/callback` (the login page shows the exact value). Copy the client ID and secret.
+3. **Vercel environment variables.** In Project → Settings → Environment Variables, set the following for Production. Mark the secret ones as *Sensitive*.
+
+   | Key | Value |
+   |---|---|
+   | `DATABASE_URL` | Neon pooled string |
+   | `ACCOUNTS_JSON` | the whole `accounts.json` on one line (the 3 sending accounts and their app passwords) |
+   | `OFFICIAL_INBOX` / `OFFICIAL_INBOX_APP_PASSWORD` | suharshit123 and its app password |
+   | `GOOGLE_CLIENT_ID` / `GOOGLE_CLIENT_SECRET` | from step 2 |
+   | `SESSION_SECRET`, `CRON_SECRET`, `MCP_TOKEN` | three different long random strings |
+   | `APP_TIMEZONE`, `SEND_WINDOW_START`, `SEND_WINDOW_END`, `SEND_DAYS`, `DRY_RUN` | as in `.env.example` (keep `DRY_RUN=true` for the first run) |
+
+   Then click **Redeploy**. Open the app, sign in, and click **Test connections** under Accounts.
+4. **The every-2-minutes timer.** Create a free account at cron-job.org and add a cron job:
+   - URL: `https://<your-app>.vercel.app/api/tick?key=<CRON_SECRET>`
+   - Schedule: every 2 minutes, hours 10–18, Monday–Friday, time zone Asia/Kolkata (match your send window)
+   - Leave it as GET with no body.
+
+   The Vercel Cron in `vercel.json` adds one reply sweep every evening. **Keep the cron-job.org schedule inside your send window.** Every call wakes the Neon database, so calling around the clock would use up the free compute hours.
+5. **Claude connector.** In Claude, go to Settings → Connectors → Add custom connector. Use the URL `https://<your-app>.vercel.app/mcp/<MCP_TOKEN>`. It then works in Claude on the web, desktop and mobile. Treat that URL like a password. It can read your campaigns and add drafts, but it can never send.
+
+**Security notes:** only the Google account(s) in `ALLOWED_EMAILS` can open the app. `/api/tick` needs `CRON_SECRET`, and `/mcp/…` needs `MCP_TOKEN`. Only the tracking pixel and click links are public, and click links are signed. App passwords are stored as encrypted Vercel environment variables. If one ever leaks, revoke it at myaccount.google.com/apppasswords.
+
+**Moving local data up:** start fresh. The hosted database begins empty, and the duplicate check only knows about emails it has seen. If you've already emailed people locally, add their addresses to the suppression list, or import them as a CSV first.
 
 ## Daily routine
 1. Ask Claude to add today's drafts, and check **Review** (badge count in the nav).
@@ -117,10 +157,16 @@ Click links are signed (HMAC), so the tracker can't be used as an open redirect.
 
 ## Files
 ```
-run.py                 start the web app (also runs the background sender)
-mcp_server.py          MCP server Claude Desktop launches
+app.py                 Vercel entrypoint (hosted)
+vercel.json            function timeout + daily evening cron
+run.py                 start the web app locally (also runs the background sender)
+mcp_server.py          local MCP server (stdio) that Claude Desktop launches
+outreach/mcp_tools.py  the MCP tools (shared by stdio and hosted HTTP)
+outreach/mcp_http.py   hosted MCP endpoint /mcp/<MCP_TOKEN>
+outreach/auth.py       Google sign-in, allow-list
+tests/                 pytest suite (SQLite, or Postgres via TEST_DATABASE_URL)
 outreach/config.py     .env + accounts.json loading
-outreach/db.py         SQLite schema and helpers (data/outreach.db)
+outreach/db.py         schema and helpers: Neon Postgres (DATABASE_URL) or SQLite (data/outreach.db)
 outreach/mailer.py     builds messages, lint warnings, SMTP
 outreach/engine.py     rotation, caps, window, gaps, seed tests, tracking sync, worker thread
 outreach/inbox.py      IMAP: replies, auto-replies, bounces, opt-outs, seed placement

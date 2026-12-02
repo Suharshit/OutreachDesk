@@ -1,0 +1,6 @@
+data/
+tracker-worker/
+tests/
+.env
+accounts.json
+*.db

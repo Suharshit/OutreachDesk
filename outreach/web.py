@@ -3,19 +3,23 @@ from __future__ import annotations
 
 import base64
 import csv
+import hmac
 import io
 import json
 import logging
+import secrets
 from contextlib import asynccontextmanager
 from pathlib import Path
 from urllib.parse import quote
 
 from fastapi import FastAPI, Form, Request, UploadFile
-from fastapi.responses import HTMLResponse, RedirectResponse, Response, StreamingResponse
+from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, Response, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
+from starlette.middleware.base import BaseHTTPMiddleware
+from starlette.middleware.sessions import SessionMiddleware
 
-from . import db, engine, inbox, mailer, stats
+from . import auth, db, engine, inbox, mailer, stats
 from .config import settings
 
 log = logging.getLogger("outreach.web")
@@ -29,14 +33,47 @@ _worker: engine.Worker | None = None
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     global _worker
-    db.init_db()
-    _worker = engine.Worker()
-    _worker.start()
+    if storage_ready():
+        db.init_db()
+    if settings.run_worker:  # local mode; on Vercel an external cron calls /api/tick
+        _worker = engine.Worker()
+        _worker.start()
     yield
-    _worker.stop_event.set()
+    if _worker:
+        _worker.stop_event.set()
 
 
-app = FastAPI(title="Outreach Desk", lifespan=lifespan)
+def storage_ready() -> bool:
+    """On Vercel the filesystem is throwaway, so a Postgres DATABASE_URL is required."""
+    return settings.is_postgres or not settings.on_vercel
+
+
+class EnsureDb(BaseHTTPMiddleware):
+    """Creates tables on first use (serverless may skip the lifespan hook) and
+    shows the setup page when hosted without a database."""
+
+    async def dispatch(self, request: Request, call_next):
+        path = request.url.path
+        if path.startswith(("/static/", "/healthz", "/login", "/auth/", "/logout", "/favicon.ico")):
+            return await call_next(request)
+        if not storage_ready():
+            return HTMLResponse(SETUP_HTML, status_code=503)
+        db.init_db()
+        return await call_next(request)
+
+
+SETUP_HTML = """<!doctype html><meta charset=utf-8><title>Outreach Desk setup</title>
+<link rel=stylesheet href=/static/style.css><main><div class=card><h1>Almost there</h1>
+<p>Outreach Desk is deployed but has no database yet. Add a Neon <code>DATABASE_URL</code> in
+Vercel → Project → Settings → Environment Variables, then redeploy. See README → Hosted setup.</p></div></main>"""
+
+app = FastAPI(title="Outreach Desk", lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
+# order matters: the last one added runs first (Session must wrap LoginRequired)
+app.add_middleware(EnsureDb)
+app.add_middleware(auth.LoginRequired)
+app.add_middleware(SessionMiddleware, secret_key=settings.session_secret or secrets.token_hex(32),
+                   session_cookie="od_session", max_age=60 * 60 * 24 * 30, same_site="lax",
+                   https_only=settings.on_vercel)
 app.mount("/static", StaticFiles(directory=HERE / "static"), name="static")
 templates = Jinja2Templates(directory=HERE / "templates")
 
@@ -52,6 +89,7 @@ templates.env.globals["settings"] = settings
 
 def render(request: Request, name: str, **ctx) -> HTMLResponse:
     ctx.setdefault("msg", request.query_params.get("msg", ""))
+    ctx.setdefault("user", auth.current_user(request))
     ctx.setdefault("paused", engine.is_paused())
     ctx.setdefault("pending_count", db.scalar("SELECT COUNT(*) FROM emails WHERE status='pending_review'") or 0)
     qs = "&".join(f"{k}={quote(v)}" for k, v in request.query_params.multi_items() if k != "msg")
@@ -118,8 +156,9 @@ def campaign_detail(request: Request, cid: int, status: str = "all", q: str = ""
         sql += " AND status=?"
         p.append(status)
     if q:
-        sql += " AND (to_email LIKE ? OR founder_name LIKE ? OR company LIKE ? OR subject LIKE ?)"
-        p += [f"%{q}%"] * 4
+        sql += (" AND (lower(to_email) LIKE ? OR lower(founder_name) LIKE ? OR lower(company) LIKE ?"
+                " OR lower(subject) LIKE ?)")
+        p += [f"%{q.lower()}%"] * 4
     sql += " ORDER BY id"
     return render(request, "campaign.html", c=c, emails=db.rows(sql, p), status=status, q=q,
                   statuses=STATUSES, s=stats.summary(cid), accounts=settings.accounts)
@@ -387,3 +426,82 @@ def track_click(request: Request, token: str, sig: str, u: str):
         return Response("Invalid link", status_code=400)
     engine.record_tracking(token, "click", url, request.headers.get("user-agent", ""))
     return RedirectResponse(url, status_code=302)
+
+
+# ------------------------------------------------------------- sign-in
+
+@app.get("/login", response_class=HTMLResponse)
+def login_page(request: Request, error: str = ""):
+    configured = bool(settings.google_client_id and settings.google_client_secret and settings.session_secret)
+    return templates.TemplateResponse(request, "login.html", {
+        "configured": configured, "error": error, "allowed": settings.allowed_emails,
+        "redirect_uri": auth.redirect_uri(request)})
+
+
+@app.get("/auth/google")
+def auth_google(request: Request):
+    if not settings.google_client_id:
+        return RedirectResponse("/login", status_code=303)
+    return auth.google_redirect(request)
+
+
+@app.get("/auth/callback")
+async def auth_callback(request: Request):
+    ok, message = await auth.google_callback(request)
+    if ok:
+        return RedirectResponse("/", status_code=303)
+    return RedirectResponse(f"/login?error={quote(message)}", status_code=303)
+
+
+@app.get("/logout")
+def logout(request: Request):
+    request.session.clear()
+    return RedirectResponse("/login", status_code=303)
+
+
+@app.get("/healthz")
+def healthz():
+    return {"ok": True, "database": "postgres" if settings.is_postgres else "sqlite",
+            "storage_ready": storage_ready(), "login": settings.login_required}
+
+
+# ------------------------------------------------ cron entry point (hosted)
+
+def _secret_ok(given: str, expected: str) -> bool:
+    return bool(expected) and bool(given) and hmac.compare_digest(given, expected)
+
+
+@app.api_route("/api/tick", methods=["GET", "POST"])
+def api_tick(request: Request, key: str = "", inbox: int = 0):
+    """Called every few minutes by an external cron (and once a day by Vercel Cron).
+    Sends at most one email per call; checks replies every INBOX_CHECK_MINUTES."""
+    bearer = request.headers.get("authorization", "").removeprefix("Bearer ").strip()
+    if not (_secret_ok(bearer, settings.cron_secret) or _secret_ok(key, settings.cron_secret)):
+        return JSONResponse({"error": "unauthorised"}, status_code=401)
+    if not engine.in_send_window() and not inbox:
+        # keep the database asleep outside the window (Neon free plan counts awake hours)
+        return {"skipped": "outside send window"}
+    return engine.run_cycle(check_inbox=True if inbox else None)
+
+
+# ------------------------------------------------- MCP connector (hosted)
+
+@app.post("/mcp/{token}")
+async def mcp_endpoint(request: Request, token: str):
+    if not _secret_ok(token, settings.mcp_token):
+        return JSONResponse({"error": "not found"}, status_code=404)
+    from . import mcp_http
+    try:
+        payload = await request.json()
+    except Exception:  # noqa: BLE001
+        return JSONResponse({"jsonrpc": "2.0", "id": None, "error": {"code": -32700, "message": "Parse error"}},
+                            status_code=400)
+    result = await mcp_http.handle(payload)
+    if result is None:
+        return Response(status_code=202)
+    return JSONResponse(result)
+
+
+@app.api_route("/mcp/{token}", methods=["GET", "DELETE"])
+def mcp_no_stream(token: str):
+    return Response(status_code=405, headers={"Allow": "POST"})

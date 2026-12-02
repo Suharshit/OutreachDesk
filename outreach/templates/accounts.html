@@ -39,7 +39,8 @@
     <tr><td>Send days</td><td>{% for d in settings.send_days %}{{ ['Mon','Tue','Wed','Thu','Fri','Sat','Sun'][d] }}{{ ', ' if not loop.last }}{% endfor %}</td></tr>
     <tr><td>Gap between sends</td><td>random {{ settings.min_gap_seconds // 60 }}–{{ settings.max_gap_seconds // 60 }} minutes, accounts take turns</td></tr>
     <tr><td>Tracking</td><td>{{ settings.tracking_base_url if settings.tracking_enabled else 'off (no TRACKING_BASE_URL / TRACKING_SECRET)' }}</td></tr>
-    <tr><td>Inbox check</td><td>every {{ settings.inbox_check_minutes }} minutes while the app is running</td></tr>
+    <tr><td>Inbox check</td><td>every {{ settings.inbox_check_minutes }} minutes {{ 'when the cron calls /api/tick (plus a daily evening sweep)' if settings.on_vercel else 'while the app is running' }}</td></tr>
+    <tr><td>Database</td><td>{{ 'Neon Postgres' if settings.is_postgres else 'local SQLite file' }}</td></tr>
     <tr><td>Dry run</td><td>{{ 'ON: nothing is really sent' if settings.dry_run else 'off' }}</td></tr>
   </table>
 </div>

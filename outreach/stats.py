@@ -20,16 +20,16 @@ def summary(campaign_id: int | None = None) -> dict:
     r = db.row(f"""
         SELECT
           COUNT(*) AS total,
-          SUM(status='pending_review') AS pending_review,
-          SUM(status='approved') AS queued,
-          SUM(status='rejected') AS rejected,
-          SUM(status='failed') AS failed,
-          SUM(sent_at IS NOT NULL) AS sent,
-          SUM(status='bounced') AS bounced,
-          SUM(first_opened_at IS NOT NULL) AS opened,
-          SUM(first_clicked_at IS NOT NULL) AS clicked,
-          SUM(replied_at IS NOT NULL) AS replied,
-          SUM(opted_out=1) AS opted_out,
+          COUNT(*) FILTER (WHERE status='pending_review') AS pending_review,
+          COUNT(*) FILTER (WHERE status='approved') AS queued,
+          COUNT(*) FILTER (WHERE status='rejected') AS rejected,
+          COUNT(*) FILTER (WHERE status='failed') AS failed,
+          COUNT(*) FILTER (WHERE sent_at IS NOT NULL) AS sent,
+          COUNT(*) FILTER (WHERE status='bounced') AS bounced,
+          COUNT(*) FILTER (WHERE first_opened_at IS NOT NULL) AS opened,
+          COUNT(*) FILTER (WHERE first_clicked_at IS NOT NULL) AS clicked,
+          COUNT(*) FILTER (WHERE replied_at IS NOT NULL) AS replied,
+          COUNT(*) FILTER (WHERE opted_out=1) AS opted_out,
           SUM(open_count) AS total_opens,
           SUM(click_count) AS total_clicks
         FROM emails {w}""", p) or {}
@@ -59,17 +59,16 @@ def summary(campaign_id: int | None = None) -> dict:
 
 
 def daily_series(days: int = 14, campaign_id: int | None = None) -> dict:
-    labels, sent, opened, replied, bounced = [], [], [], [], []
+    first, _ = db.local_day_bounds_utc(-(days - 1))
+    bounds = [db.local_day_bounds_utc(off) for off in range(-(days - 1), 1)]
+    labels = [db.parse_iso(s).astimezone(settings.timezone).strftime("%d %b") for s, _ in bounds]
     extra = " AND campaign_id=?" if campaign_id else ""
     p = (campaign_id,) if campaign_id else ()
-    for off in range(-(days - 1), 1):
-        s, e = db.local_day_bounds_utc(off)
-        labels.append(db.parse_iso(s).astimezone(settings.timezone).strftime("%d %b"))
-        sent.append(db.scalar(f"SELECT COUNT(*) FROM emails WHERE sent_at>=? AND sent_at<?{extra}", (s, e) + p) or 0)
-        opened.append(db.scalar(f"SELECT COUNT(*) FROM emails WHERE first_opened_at>=? AND first_opened_at<?{extra}", (s, e) + p) or 0)
-        replied.append(db.scalar(f"SELECT COUNT(*) FROM emails WHERE replied_at>=? AND replied_at<?{extra}", (s, e) + p) or 0)
-        bounced.append(db.scalar(f"SELECT COUNT(*) FROM emails WHERE bounced_at>=? AND bounced_at<?{extra}", (s, e) + p) or 0)
-    return {"labels": labels, "sent": sent, "opened": opened, "replied": replied, "bounced": bounced}
+    out: dict = {"labels": labels}
+    for key, col in (("sent", "sent_at"), ("opened", "first_opened_at"), ("replied", "replied_at"), ("bounced", "bounced_at")):
+        stamps = [r["t"] for r in db.rows(f"SELECT {col} AS t FROM emails WHERE {col}>=?{extra}", (first,) + p)]
+        out[key] = [sum(1 for t in stamps if s <= t < e) for s, e in bounds]
+    return out
 
 
 def per_account(campaign_id: int | None = None) -> list[dict]:
@@ -78,8 +77,8 @@ def per_account(campaign_id: int | None = None) -> list[dict]:
     p = (campaign_id,) if campaign_id else ()
     out = []
     for u in account_usage():
-        r = db.row(f"""SELECT COUNT(*) AS sent, SUM(status='bounced') AS bounced,
-                              SUM(first_opened_at IS NOT NULL) AS opened, SUM(replied_at IS NOT NULL) AS replied
+        r = db.row(f"""SELECT COUNT(*) AS sent, COUNT(*) FILTER (WHERE status='bounced') AS bounced,
+                              COUNT(*) FILTER (WHERE first_opened_at IS NOT NULL) AS opened, COUNT(*) FILTER (WHERE replied_at IS NOT NULL) AS replied
                        FROM emails WHERE lower(sent_from)=?{extra}""", (u["email"].lower(),) + p) or {}
         sent_n = int(r.get("sent") or 0)
         bounced_n = int(r.get("bounced") or 0)
@@ -91,8 +90,8 @@ def per_account(campaign_id: int | None = None) -> list[dict]:
 
 def seed_summary(days: int = 30) -> dict:
     since = db.iso(db.utcnow() - timedelta(days=days))
-    r = db.row("""SELECT COUNT(*) AS total, SUM(status='inbox') AS inbox, SUM(status='promotions') AS promotions,
-                         SUM(status='spam') AS spam, SUM(status='missing') AS missing, SUM(status='sent') AS pending
+    r = db.row("""SELECT COUNT(*) AS total, COUNT(*) FILTER (WHERE status='inbox') AS inbox, COUNT(*) FILTER (WHERE status='promotions') AS promotions,
+                         COUNT(*) FILTER (WHERE status='spam') AS spam, COUNT(*) FILTER (WHERE status='missing') AS missing, COUNT(*) FILTER (WHERE status='sent') AS pending
                   FROM seed_tests WHERE created_at>=? AND status!='error'""", (since,)) or {}
     r = {k: int(v or 0) for k, v in r.items()}
     checked = r["inbox"] + r["promotions"] + r["spam"] + r["missing"]

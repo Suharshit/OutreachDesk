@@ -1,0 +1,9 @@
+{
+  "$schema": "https://openapi.vercel.sh/vercel.json",
+  "functions": {
+    "app.py": { "maxDuration": 120 }
+  },
+  "crons": [
+    { "path": "/api/tick?inbox=1", "schedule": "30 14 * * *" }
+  ]
+}

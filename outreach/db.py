@@ -1,9 +1,18 @@
-"""SQLite storage shared by the web app, the scheduler and the MCP server."""
+"""Storage shared by the web app, the sender and the MCP server.
+
+Two backends behind one tiny API:
+  * Postgres (Neon) when DATABASE_URL is set: the hosted / Vercel mode.
+  * SQLite file (data/outreach.db) otherwise: local mode and tests.
+SQL is written once with `?` placeholders and portable syntax
+(COUNT(*) FILTER, RETURNING, ON CONFLICT), which both engines understand.
+"""
 from __future__ import annotations
 
 import re
 import secrets
 import sqlite3
+import threading
+import time
 from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
 from typing import Any, Iterable
@@ -17,7 +26,7 @@ CREATE TABLE IF NOT EXISTS campaigns (
     notes         TEXT DEFAULT '',
     track_opens   INTEGER DEFAULT 0,
     track_clicks  INTEGER DEFAULT 0,
-    status        TEXT DEFAULT 'active',          -- active | archived
+    status        TEXT DEFAULT 'active',
     created_at    TEXT NOT NULL
 );
 
@@ -29,15 +38,14 @@ CREATE TABLE IF NOT EXISTS emails (
     to_email       TEXT NOT NULL,
     subject        TEXT NOT NULL,
     body           TEXT NOT NULL,
-    sender_account TEXT DEFAULT '',               -- preferred sender (optional)
-    notes          TEXT DEFAULT '',               -- research notes / why this founder
+    sender_account TEXT DEFAULT '',
+    notes          TEXT DEFAULT '',
     status         TEXT NOT NULL DEFAULT 'pending_review',
-        -- pending_review | approved | rejected | sending | sent | failed | bounced
     token          TEXT UNIQUE NOT NULL,
     created_at     TEXT NOT NULL,
     updated_at     TEXT NOT NULL,
     approved_at    TEXT,
-    scheduled_at   TEXT,                          -- optional "not before" time (UTC)
+    scheduled_at   TEXT,
     sent_at        TEXT,
     sent_from      TEXT,
     message_id     TEXT,
@@ -60,11 +68,11 @@ CREATE INDEX IF NOT EXISTS idx_emails_campaign ON emails(campaign_id);
 CREATE TABLE IF NOT EXISTS events (
     id         INTEGER PRIMARY KEY AUTOINCREMENT,
     email_id   INTEGER REFERENCES emails(id),
-    type       TEXT NOT NULL,     -- drafted approved rejected sent failed open click reply auto_reply bounce opt_out test
+    type       TEXT NOT NULL,
     detail     TEXT DEFAULT '',
     user_agent TEXT DEFAULT '',
-    counted    INTEGER DEFAULT 1, -- 0 = recorded but ignored (e.g. open right after send)
-    source_key TEXT UNIQUE,       -- dedupe key for synced / IMAP events
+    counted    INTEGER DEFAULT 1,
+    source_key TEXT UNIQUE,
     at         TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_events_email ON events(email_id);
@@ -82,7 +90,7 @@ CREATE TABLE IF NOT EXISTS seed_tests (
     to_account   TEXT NOT NULL,
     subject      TEXT NOT NULL,
     message_id   TEXT,
-    status       TEXT DEFAULT 'sent',   -- sent | inbox | promotions | spam | missing | error
+    status       TEXT DEFAULT 'sent',
     note         TEXT DEFAULT '',
     created_at   TEXT NOT NULL,
     checked_at   TEXT
@@ -95,6 +103,7 @@ CREATE TABLE IF NOT EXISTS kv (
 """
 
 EMAIL_RE = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
+PG = settings.is_postgres
 
 
 def utcnow() -> datetime:
@@ -119,7 +128,54 @@ def local_day_bounds_utc(day_offset: int = 0) -> tuple[str, str]:
     return iso(start), iso(end)
 
 
-def connect() -> sqlite3.Connection:
+# ----------------------------------------------------------- connections
+
+class _PgConn:
+    """Wraps a psycopg connection so callers can use `?` placeholders."""
+
+    def __init__(self, raw):
+        self.raw = raw
+
+    def execute(self, sql: str, params: Iterable[Any] = ()):
+        params = tuple(params)
+        return self.raw.execute(sql.replace("?", "%s") if params else sql, params or None)
+
+    def executescript(self, script: str) -> None:
+        for stmt in script.split(";"):
+            if stmt.strip():
+                self.raw.execute(stmt)
+
+
+_local = threading.local()
+
+
+def _pg_raw():
+    import psycopg
+    from psycopg.rows import dict_row
+
+    conn = getattr(_local, "pg", None)
+    last = getattr(_local, "pg_used", 0.0)
+    if conn is not None and not conn.closed and not conn.broken:
+        if time.monotonic() - last < 30:
+            _local.pg_used = time.monotonic()
+            return conn
+        try:  # idle for a while: Neon may have scaled to zero / pooler closed it
+            conn.execute("SELECT 1")
+            _local.pg_used = time.monotonic()
+            return conn
+        except Exception:  # noqa: BLE001
+            try:
+                conn.close()
+            except Exception:  # noqa: BLE001
+                pass
+    conn = psycopg.connect(settings.database_url, autocommit=True, row_factory=dict_row,
+                           prepare_threshold=None, connect_timeout=15)
+    _local.pg = conn
+    _local.pg_used = time.monotonic()
+    return conn
+
+
+def _sqlite() -> sqlite3.Connection:
     conn = sqlite3.connect(settings.db_path, timeout=30, isolation_level=None)
     conn.row_factory = sqlite3.Row
     conn.execute("PRAGMA journal_mode=WAL")
@@ -128,9 +184,16 @@ def connect() -> sqlite3.Connection:
     return conn
 
 
+def connect():
+    return _PgConn(_pg_raw()) if PG else _sqlite()
+
+
 @contextmanager
 def db():
-    conn = connect()
+    if PG:
+        yield _PgConn(_pg_raw())
+        return
+    conn = _sqlite()
     try:
         yield conn
     finally:
@@ -139,7 +202,12 @@ def db():
 
 @contextmanager
 def tx():
-    conn = connect()
+    if PG:
+        raw = _pg_raw()
+        with raw.transaction():
+            yield _PgConn(raw)
+        return
+    conn = _sqlite()
     try:
         conn.execute("BEGIN IMMEDIATE")
         yield conn
@@ -151,26 +219,46 @@ def tx():
         conn.close()
 
 
+_initialised = False
+
+
 def init_db() -> None:
+    global _initialised
+    if _initialised:
+        return
+    script = SCHEMA
+    if PG:
+        script = script.replace("INTEGER PRIMARY KEY AUTOINCREMENT", "BIGINT GENERATED BY DEFAULT AS IDENTITY PRIMARY KEY")
+        script = script.replace(" INTEGER ", " BIGINT ")
     with db() as conn:
-        conn.executescript(SCHEMA)
+        conn.executescript(script)
+    _initialised = True
+
+
+def _dict(r) -> dict | None:
+    if r is None:
+        return None
+    return r if isinstance(r, dict) else dict(r)
 
 
 def rows(sql: str, params: Iterable[Any] = ()) -> list[dict]:
     with db() as conn:
-        return [dict(r) for r in conn.execute(sql, tuple(params)).fetchall()]
+        return [_dict(r) for r in conn.execute(sql, tuple(params)).fetchall()]
 
 
 def row(sql: str, params: Iterable[Any] = ()) -> dict | None:
     with db() as conn:
-        r = conn.execute(sql, tuple(params)).fetchone()
-        return dict(r) if r else None
+        return _dict(conn.execute(sql, tuple(params)).fetchone())
+
+
+def execute(sql: str, params: Iterable[Any] = ()) -> None:
+    with db() as conn:
+        conn.execute(sql, tuple(params))
 
 
 def scalar(sql: str, params: Iterable[Any] = ()) -> Any:
-    with db() as conn:
-        r = conn.execute(sql, tuple(params)).fetchone()
-        return r[0] if r else None
+    r = row(sql, params)
+    return next(iter(r.values())) if r else None
 
 
 def kv_get(key: str, default: str | None = None) -> str | None:
@@ -179,43 +267,48 @@ def kv_get(key: str, default: str | None = None) -> str | None:
 
 
 def kv_set(key: str, value: str) -> None:
-    with db() as conn:
-        conn.execute(
-            "INSERT INTO kv(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
-            (key, value),
-        )
+    execute("INSERT INTO kv(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+            (key, value))
 
 
-def add_event(conn: sqlite3.Connection, email_id: int | None, type_: str, detail: str = "",
+def try_lock(name: str, seconds: int) -> bool:
+    """Lease lock shared by every process/instance (used so two cron calls
+    never send at the same time). Expires by itself."""
+    now = iso()
+    r = row("INSERT INTO kv(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value "
+            "WHERE kv.value < ? RETURNING key", (f"lock:{name}", iso(utcnow() + timedelta(seconds=seconds)), now))
+    return r is not None
+
+
+def unlock(name: str) -> None:
+    execute("DELETE FROM kv WHERE key=?", (f"lock:{name}",))
+
+
+def add_event(conn, email_id: int | None, type_: str, detail: str = "",
               user_agent: str = "", counted: bool = True, source_key: str | None = None,
               at: str | None = None) -> bool:
     """Insert an event. Returns False if source_key was already recorded."""
-    try:
-        conn.execute(
-            "INSERT INTO events(email_id,type,detail,user_agent,counted,source_key,at) VALUES(?,?,?,?,?,?,?)",
-            (email_id, type_, detail[:2000], user_agent[:500], 1 if counted else 0, source_key, at or iso()),
-        )
-        return True
-    except sqlite3.IntegrityError:
-        return False
+    r = conn.execute(
+        "INSERT INTO events(email_id,type,detail,user_agent,counted,source_key,at) VALUES(?,?,?,?,?,?,?) "
+        "ON CONFLICT(source_key) DO NOTHING RETURNING id",
+        (email_id, type_, (detail or "")[:2000], (user_agent or "")[:500], 1 if counted else 0, source_key, at or iso()),
+    ).fetchone()
+    return r is not None
 
 
 # ---------------------------------------------------------------- campaigns
 
 def create_campaign(name: str, notes: str = "", track_opens: bool = False, track_clicks: bool = False) -> int:
-    with db() as conn:
-        cur = conn.execute(
-            "INSERT INTO campaigns(name,notes,track_opens,track_clicks,created_at) VALUES(?,?,?,?,?)",
-            (name.strip(), notes, int(track_opens), int(track_clicks), iso()),
-        )
-        return int(cur.lastrowid)
+    r = row("INSERT INTO campaigns(name,notes,track_opens,track_clicks,created_at) VALUES(?,?,?,?,?) RETURNING id",
+            (name.strip(), notes, int(track_opens), int(track_clicks), iso()))
+    return int(r["id"])
 
 
 def is_suppressed(email: str) -> bool:
     return scalar("SELECT 1 FROM suppression WHERE email=?", (email.lower(),)) is not None
 
 
-def suppress(conn: sqlite3.Connection, email: str, reason: str) -> None:
+def suppress(conn, email: str, reason: str) -> None:
     conn.execute(
         "INSERT INTO suppression(email,reason,added_at) VALUES(?,?,?) ON CONFLICT(email) DO NOTHING",
         (email.lower(), reason, iso()),
@@ -268,13 +361,13 @@ def add_email_drafts(campaign_id: int, items: list[dict], allow_recontact: bool 
             if sender and not settings.account(sender):
                 skipped.append({"email": to, "reason": f"unknown sender_account {sender}"})
                 continue
-            cur = conn.execute(
+            new_id = conn.execute(
                 """INSERT INTO emails(campaign_id,founder_name,company,to_email,subject,body,sender_account,
                                       notes,token,created_at,updated_at)
-                   VALUES(?,?,?,?,?,?,?,?,?,?,?)""",
-                (campaign_id, it.get("founder_name", "").strip(), it.get("company", "").strip(), to,
-                 subject, body, sender, it.get("notes", ""), secrets.token_hex(10), now, now),
-            )
-            add_event(conn, cur.lastrowid, "drafted")
-            added.append({"id": cur.lastrowid, "email": to})
+                   VALUES(?,?,?,?,?,?,?,?,?,?,?) RETURNING id""",
+                (campaign_id, (it.get("founder_name") or "").strip(), (it.get("company") or "").strip(), to,
+                 subject, body, sender, it.get("notes") or "", secrets.token_hex(10), now, now),
+            ).fetchone()["id"]
+            add_event(conn, new_id, "drafted")
+            added.append({"id": new_id, "email": to})
     return {"added": added, "skipped": skipped}
