@@ -163,9 +163,12 @@ def send_test(email_id: int, to: str | None = None) -> dict:
     to = to or settings.official_inbox
     if not acc or not to:
         return {"ok": False, "error": "configure accounts.json and OFFICIAL_INBOX first"}
+    own = {settings.official_inbox.lower()} | {a.email.lower() for a in settings.accounts}
+    if to.lower() not in own:
+        return {"ok": False, "error": "test copies can only go to your own inboxes"}
     try:
         msg = mailer.build_message(e, acc, to_override=to, subject_prefix="[TEST] ")
-        mailer.send(msg, acc)
+        mailer.send(msg, acc, own_inbox=True)
     except Exception as ex:  # noqa: BLE001
         return {"ok": False, "error": str(ex)}
     with db.tx() as conn:
@@ -252,7 +255,7 @@ def run_seed_test(subject: str, body: str, from_accounts: list[str] | None = Non
                     "token": secrets.token_hex(10)}
             try:
                 msg = mailer.build_message(fake, acc)
-                mid = mailer.send(msg, acc)
+                mid = mailer.send(msg, acc, own_inbox=True)
                 status, note = "sent", ""
                 sent += 1
             except Exception as ex:  # noqa: BLE001
