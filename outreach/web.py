@@ -48,6 +48,40 @@ def storage_ready() -> bool:
     return settings.is_postgres or not settings.on_vercel
 
 
+class AccessLog(BaseHTTPMiddleware):
+    """One log line per machine-facing request (connector, cron, discovery), so
+    Vercel's runtime logs show what Claude / cron-job.org sent and got back.
+    The MCP token and cron key are never logged."""
+
+    WATCH = ("/mcp/", "/.well-known/", "/api/tick")
+
+    async def dispatch(self, request: Request, call_next):
+        path = request.url.path
+        if not path.startswith(self.WATCH):
+            return await call_next(request)
+        shown = path
+        if path.startswith("/mcp/"):
+            token = path[len("/mcp/"):].strip("/")
+            ok = _secret_ok(token, settings.mcp_token)
+            shown = f"/mcp/<{'token ok' if ok else 'WRONG TOKEN, len=%d' % len(token)}>" + ("/" if path.endswith("/") else "")
+        rpc = ""
+        if request.method == "POST" and path.startswith("/mcp/"):
+            body = await request.body()
+            try:
+                payload = json.loads(body or b"null")
+                items = payload if isinstance(payload, list) else [payload]
+                rpc = ",".join(str(m.get("method")) for m in items if isinstance(m, dict))
+                if any(isinstance(m, dict) and m.get("method") == "initialize" for m in items):
+                    pv = next(m.get("params", {}).get("protocolVersion") for m in items if m.get("method") == "initialize")
+                    rpc += f" protocolVersion={pv}"
+            except Exception:  # noqa: BLE001
+                rpc = "unparseable body"
+        response = await call_next(request)
+        log.warning("machine-request %s %s -> %s rpc=[%s] accept=%r ua=%r", request.method, shown,
+                    response.status_code, rpc, request.headers.get("accept", ""), request.headers.get("user-agent", "")[:80])
+        return response
+
+
 class EnsureDb(BaseHTTPMiddleware):
     """Creates tables on first use (serverless may skip the lifespan hook) and
     shows the setup page when hosted without a database."""
@@ -74,6 +108,7 @@ app.add_middleware(auth.LoginRequired)
 app.add_middleware(SessionMiddleware, secret_key=settings.session_secret or secrets.token_hex(32),
                    session_cookie="od_session", max_age=60 * 60 * 24 * 30, same_site="lax",
                    https_only=settings.on_vercel)
+app.add_middleware(AccessLog)
 app.mount("/static", StaticFiles(directory=HERE / "static"), name="static")
 templates = Jinja2Templates(directory=HERE / "templates")
 
@@ -510,6 +545,13 @@ async def mcp_endpoint(request: Request, token: str):
     return JSONResponse(result)
 
 
-@app.api_route("/mcp/{token}", methods=["GET", "DELETE"])
+@app.post("/mcp/{token}/")
+async def mcp_endpoint_slash(request: Request, token: str):
+    return await mcp_endpoint(request, token)
+
+
+@app.api_route("/mcp/{token}", methods=["GET", "DELETE", "HEAD"])
+@app.api_route("/mcp/{token}/", methods=["GET", "DELETE", "HEAD"])
 def mcp_no_stream(token: str):
+    # Stateless server: no server-to-client SSE stream. 405 is what the MCP spec expects here.
     return Response(status_code=405, headers={"Allow": "POST"})

@@ -202,6 +202,19 @@ def test_mcp_http(client):
     assert _rpc(client, "nope/method").json()["error"]["code"] == -32601
 
 
+def test_connector_requests_are_logged_without_token(client, caplog):
+    import logging
+    caplog.set_level(logging.WARNING, logger="outreach.web")
+    r = _rpc(client, "initialize", {"protocolVersion": "2025-06-18"})
+    assert r.status_code == 200 and r.json()["result"]["serverInfo"]["name"] == "outreach-desk"  # body still readable
+    assert client.post("/mcp/mcptoken123/", json={"jsonrpc": "2.0", "id": 2, "method": "ping"}).json()["result"] == {}
+    assert client.get("/mcp/mcptoken123").status_code == 405
+    _rpc(client, "ping", token="wrong")
+    text = caplog.text
+    assert "mcptoken123" not in text
+    assert "token ok" in text and "WRONG TOKEN" in text and "initialize protocolVersion=2025-06-18" in text
+
+
 def test_well_known_is_plain_404_for_connector_discovery(client, monkeypatch):
     monkeypatch.setattr(settings, "google_client_id", "cid")
     for path in ("/.well-known/oauth-protected-resource", "/.well-known/oauth-protected-resource/mcp/mcptoken123",
