@@ -202,6 +202,37 @@ def test_mcp_http(client):
     assert _rpc(client, "nope/method").json()["error"]["code"] == -32601
 
 
+def test_mcp_initialize_negotiates_handshake_versions_only(client):
+    from outreach.mcp_http import negotiate
+    for v in ("2024-11-05", "2025-03-26", "2025-06-18", "2025-11-25"):
+        r = _rpc(client, "initialize", {"protocolVersion": v, "capabilities": {}, "clientInfo": {"name": "c", "version": "1"}})
+        assert r.json()["result"]["protocolVersion"] == v
+    # unknown or modern-only versions get the newest handshake version, never a discover-era one
+    assert negotiate("2026-07-28") == "2025-11-25" and negotiate("zzz") == "2025-11-25" and negotiate(None) == "2025-11-25"
+    r = _rpc(client, "server/discover", {})
+    assert r.json()["error"]["code"] == -32601  # tells modern clients to fall back to initialize
+
+
+def test_real_mcp_client_over_http(client):
+    """The SDK's own HTTP client (auto mode: discover probe, then initialize fallback) must connect."""
+    import httpx
+    from mcp import ClientSession
+    from mcp.client.streamable_http import streamable_http_client
+
+    transport = httpx.ASGITransport(app=client.app)
+
+    async def main():
+        async with httpx.AsyncClient(transport=transport, base_url="http://testserver") as http:
+            async with streamable_http_client("http://testserver/mcp/mcptoken123", http_client=http) as streams:
+                async with ClientSession(streams[0], streams[1]) as s:
+                    await s.initialize()
+                    names = [t.name for t in (await s.list_tools()).tools]
+                    res = await s.call_tool("list_sending_accounts", {})
+                    return names, res
+    names, res = asyncio.run(main())
+    assert "add_drafts" in names and not getattr(res, "is_error", getattr(res, "isError", False))
+
+
 def test_connector_requests_are_logged_without_token(client, caplog):
     import logging
     caplog.set_level(logging.WARNING, logger="outreach.web")

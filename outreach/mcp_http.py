@@ -14,15 +14,22 @@ from .mcp_tools import mcp
 
 log = logging.getLogger("outreach.mcp")
 
+# Versions negotiable through the `initialize` handshake. Newer "modern" revisions
+# (2026-07-28+) use `server/discover` instead and must never be offered in an
+# initialize reply: clients reject that and report "couldn't reach".
+_FALLBACK_HANDSHAKE = ("2024-11-05", "2025-03-26", "2025-06-18", "2025-11-25")
 try:
-    from mcp.shared.version import SUPPORTED_PROTOCOL_VERSIONS as _SUPPORTED
-    _SUPPORTED = list(_SUPPORTED)
-except Exception:  # noqa: BLE001
-    _SUPPORTED = ["2025-06-18", "2025-03-26", "2024-11-05"]
-try:
-    from mcp.types import LATEST_PROTOCOL_VERSION as _LATEST
-except Exception:  # noqa: BLE001
-    _LATEST = _SUPPORTED[0]
+    from mcp_types.version import HANDSHAKE_PROTOCOL_VERSIONS as _HANDSHAKE
+    _HANDSHAKE = tuple(_HANDSHAKE)
+except Exception:  # noqa: BLE001  older SDKs
+    _HANDSHAKE = _FALLBACK_HANDSHAKE
+_HANDSHAKE = tuple(sorted(set(_HANDSHAKE) | set(_FALLBACK_HANDSHAKE)))
+_LATEST_HANDSHAKE = _HANDSHAKE[-1]
+
+
+def negotiate(asked: str | None) -> str:
+    """Echo the client's version if we speak it, otherwise offer our newest handshake version."""
+    return asked if asked in _HANDSHAKE else _LATEST_HANDSHAKE
 
 
 def _dump(obj: Any) -> Any:
@@ -55,13 +62,16 @@ async def _handle_one(msg: dict) -> dict | None:
         return None
     try:
         if method == "initialize":
-            asked = params.get("protocolVersion")
             result = {
-                "protocolVersion": asked if asked in _SUPPORTED else _LATEST,
+                "protocolVersion": negotiate(params.get("protocolVersion")),
                 "capabilities": {"tools": {"listChanged": False}},
                 "serverInfo": {"name": "outreach-desk", "version": "2.0.0"},
                 "instructions": mcp.instructions or "",
             }
+        elif method == "server/discover":
+            # Modern (2026-07-28) probe. This server speaks the initialize handshake, and
+            # "method not found" is the documented signal for clients to fall back to it.
+            return {"jsonrpc": "2.0", "id": mid, "error": {"code": -32601, "message": "Method not found: server/discover"}}
         elif method == "ping":
             result = {}
         elif method == "tools/list":
