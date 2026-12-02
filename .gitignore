@@ -1,0 +1,7 @@
+.env
+accounts.json
+data/
+__pycache__/
+.venv/
+tracker-worker/node_modules/
+tracker-worker/.wrangler/

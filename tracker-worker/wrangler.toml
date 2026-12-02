@@ -1,0 +1,12 @@
+name = "outreach-tracker"
+main = "src/index.js"
+compatibility_date = "2026-11-01"
+
+[[d1_databases]]
+binding = "DB"
+database_name = "outreach-tracker"
+database_id = "PASTE_DATABASE_ID_FROM_wrangler_d1_create"
+
+# The shared secret is NOT stored here. Set it with:
+#   npx wrangler secret put SECRET
+# and use the same value as TRACKING_SECRET in the app's .env

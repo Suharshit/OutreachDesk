@@ -1,0 +1,8 @@
+founder_name,email,company,subject,body,sender_account,notes
+Asha Rao,asha@example.com,Example Labs,"Asha, your post on hiring your first PM","Hi {{first_name}},
+
+Your post last week on hiring a first PM at {{company}} was the clearest take I've read on it, especially the part about writing the role doc before the JD.
+
+I write LinkedIn posts for founders who have more to say than time to say it. Would it be useful if I sent over two post drafts built from that thread, free, so you can judge the fit?
+
+If not relevant, just reply ""no"" and I won't follow up.",,"Posted about first PM hire on 25 Nov; 4k followers"

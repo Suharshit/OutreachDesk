@@ -1,0 +1,31 @@
+{% extends "base.html" %}
+{% block content %}
+<h1>Campaigns</h1>
+<div class="grid two">
+  <div>
+    <table>
+      <tr><th>Campaign</th><th>Review</th><th>Queued</th><th>Sent</th><th>Opened</th><th>Replied</th><th>Bounced</th><th>Created</th></tr>
+      {% for c in items %}
+      <tr>
+        <td><a href="/campaigns/{{ c.id }}">{{ c.name }}</a>{% if c.status != 'active' %} <span class="badge b-rejected">{{ c.status }}</span>{% endif %}
+          <div class="small muted">{{ 'opens' if c.track_opens }}{{ ' · ' if c.track_opens and c.track_clicks }}{{ 'clicks' if c.track_clicks }}{% if not c.track_opens and not c.track_clicks %}plain text, no tracking{% endif %}</div></td>
+        <td>{% if c.s.pending_review %}<a href="/review?campaign={{ c.id }}">{{ c.s.pending_review }}</a>{% else %}0{% endif %}</td>
+        <td>{{ c.s.queued }}</td><td>{{ c.s.sent }}</td><td>{{ c.s.opened }}</td><td>{{ c.s.replied }}</td><td>{{ c.s.bounced }}</td>
+        <td class="small">{{ c.created_at|lt('%d %b %Y') }}</td>
+      </tr>
+      {% else %}<tr><td colspan="8" class="muted">No campaigns yet. Ask Claude to create one through the MCP server, or create one here.</td></tr>{% endfor %}
+    </table>
+  </div>
+  <div class="card">
+    <h3>New campaign</h3>
+    <form method="post" action="/campaigns">
+      <label>Name</label><input type="text" name="name" required placeholder="e.g. SaaS founders, Dec week 1">
+      <label>Notes</label><input type="text" name="notes" placeholder="Angle, offer, list source">
+      <label><input type="checkbox" name="track_opens" value="1"> Track opens (adds an invisible image; needs the tracking worker)</label>
+      <label><input type="checkbox" name="track_clicks" value="1"> Track clicks (rewrites links; needs the tracking worker)</label>
+      {% if not settings.tracking_enabled %}<p class="small muted">Tracking worker not configured yet, so emails go out as plain text whatever you tick. See README → Tracking.</p>{% endif %}
+      <div class="row end"><button class="btn">Create</button></div>
+    </form>
+  </div>
+</div>
+{% endblock %}

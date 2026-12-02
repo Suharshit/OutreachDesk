@@ -1,0 +1,73 @@
+{% extends "base.html" %}
+{% block content %}
+<h1>Deliverability</h1>
+<div class="card small" style="background:var(--infobg);border-color:#b2ddff">
+  <strong>How spam is measured here.</strong> No sender can see a founder's spam folder. So this page measures it the way paid tools do:
+  a <em>seed test</em> sends your real copy from each sending account to your own other mailboxes and then checks over IMAP whether it
+  landed in Inbox, Promotions or Spam. Hard evidence of trouble also shows up as bounces, and a batch with zero engagement after 5 days is a soft warning sign.
+  Seeds between your own accounts are a bit optimistic, so add a free external check too (see README).
+</div>
+
+<div class="grid kpis">
+  <div class="kpi"><div class="label">Seed checks (30 days)</div><div class="val">{{ seed.inbox + seed.promotions + seed.spam + seed.missing }}</div><div class="sub">{{ seed.pending }} still pending</div></div>
+  <div class="kpi"><div class="label">Inbox</div><div class="val">{{ seed.inbox }}</div><div class="sub">{{ seed.inbox_rate }}%</div></div>
+  <div class="kpi"><div class="label">Promotions</div><div class="val">{{ seed.promotions }}</div></div>
+  <div class="kpi"><div class="label">Spam</div><div class="val">{{ seed.spam }}</div><div class="sub">{{ seed.spam_rate }}%</div></div>
+  <div class="kpi"><div class="label">Not found</div><div class="val">{{ seed.missing }}</div></div>
+</div>
+
+<div class="grid two" style="margin-top:16px">
+  <div class="card">
+    <h3>Run a seed test</h3>
+    <p class="small muted">Sends from each of {{ accounts|length }} account(s) to each of your other mailboxes that has an app password. These count toward the day's limits, so run it once per new template, before a batch.</p>
+    <form method="post" action="/deliverability/seed">
+      <label>Subject</label><input type="text" name="subject" value="{{ sample.subject }}" required>
+      <label>Body</label><textarea name="body" required>{{ sample.body }}</textarea>
+      <div class="row end" style="margin-top:8px"><button class="btn">Send seed test</button></div>
+    </form>
+  </div>
+  <div class="card">
+    <h3>Seed results</h3>
+    <div class="scroll">
+    <table>
+      <tr><th>Batch</th><th>From</th><th>To</th><th>Result</th><th>Checked</th></tr>
+      {% for t in tests %}
+      <tr><td class="small">{{ t.batch }}</td><td class="small">{{ t.from_account }}</td><td class="small">{{ t.to_account }}</td>
+        <td><span class="badge b-{{ 'pending_review' if t.status == 'sent' else t.status }}">{{ 'pending' if t.status == 'sent' else t.status }}</span>{% if t.note %}<div class="small muted">{{ t.note[:100] }}</div>{% endif %}</td>
+        <td class="small">{{ t.checked_at|lt }}</td></tr>
+      {% else %}<tr><td colspan="5" class="muted">No seed tests yet.</td></tr>{% endfor %}
+    </table>
+    </div>
+    <form method="post" action="/sync" style="margin-top:8px"><input type="hidden" name="back_to" value="/deliverability"><button class="btn ghost small">Check now</button></form>
+  </div>
+</div>
+
+<div class="grid two">
+  <div class="card">
+    <h3>Suppression list ({{ suppression|length }})</h3>
+    <p class="small muted">Never emailed again. Bounces and replies that read as opt-outs are added automatically.</p>
+    <form method="post" action="/suppression/add" class="row">
+      <input type="email" name="email" placeholder="email@company.com" required style="width:240px">
+      <input type="text" name="reason" placeholder="reason" style="width:160px">
+      <button class="btn small">Add</button>
+    </form>
+    <div class="scroll" style="margin-top:8px">
+    <table>
+      {% for s in suppression %}
+      <tr><td>{{ s.email }}</td><td class="small muted">{{ s.reason }}</td><td class="small">{{ s.added_at|lt }}</td>
+        <td><form method="post" action="/suppression/remove"><input type="hidden" name="email" value="{{ s.email }}"><button class="btn ghost small">Remove</button></form></td></tr>
+      {% else %}<tr><td class="muted">Empty.</td></tr>{% endfor %}
+    </table>
+    </div>
+  </div>
+  <div class="card">
+    <h3>No engagement after 5 days ({{ quiet|length }})</h3>
+    <div class="scroll">
+    <table>
+      {% for e in quiet %}<tr><td><a href="/emails/{{ e.id }}">{{ e.founder_name or e.to_email }}</a></td><td class="small">{{ e.sent_from }}</td><td class="small">{{ e.sent_at|lt }}</td></tr>
+      {% else %}<tr><td class="muted">None.</td></tr>{% endfor %}
+    </table>
+    </div>
+  </div>
+</div>
+{% endblock %}

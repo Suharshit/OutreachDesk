@@ -1,0 +1,23 @@
+[
+  {
+    "email": "suharshitsingh@gmail.com",
+    "app_password": "abcd efgh ijkl mnop",
+    "from_name": "Suharshit Singh",
+    "daily_limit": 12,
+    "signature": "Suharshit\nLinkedIn ghostwriting for founders"
+  },
+  {
+    "email": "suharshitsachdeva@gmail.com",
+    "app_password": "abcd efgh ijkl mnop",
+    "from_name": "Suharshit Sachdeva",
+    "daily_limit": 12,
+    "signature": "Suharshit\nLinkedIn ghostwriting for founders"
+  },
+  {
+    "email": "noorplazzz@gmail.com",
+    "app_password": "abcd efgh ijkl mnop",
+    "from_name": "Suharshit",
+    "daily_limit": 12,
+    "signature": "Suharshit\nLinkedIn ghostwriting for founders"
+  }
+]

@@ -1,0 +1,46 @@
+{% extends "base.html" %}
+{% block content %}
+<div class="row" style="justify-content:space-between">
+  <h1>Accounts &amp; sending</h1>
+  <div class="row">
+    {% if paused %}<form method="post" action="/resume"><button class="btn ok">Resume sending</button></form>
+    {% else %}<form method="post" action="/pause"><button class="btn bad">Pause all sending</button></form>{% endif %}
+    <form method="post" action="/accounts/test"><button class="btn ghost">Test connections</button></form>
+  </div>
+</div>
+
+<div class="grid kpis">
+  <div class="kpi"><div class="label">Status</div><div class="val" style="font-size:18px">{{ 'Paused' if paused else ('Sending' if in_window else 'Waiting for window') }}</div></div>
+  <div class="kpi"><div class="label">Approved &amp; queued</div><div class="val">{{ queued }}</div></div>
+  <div class="kpi"><div class="label">Next send not before</div><div class="val" style="font-size:18px">{{ next_send|lt or 'now' }}</div></div>
+</div>
+
+<div class="card" style="margin-top:16px">
+  <table>
+    <tr><th>Sending account</th><th>From name</th><th>Today</th><th>Daily limit</th><th>Total sent</th><th>Bounce rate</th><th>Reply rate</th><th>Connection</th></tr>
+    {% for a in accounts %}
+    <tr>
+      <td>{{ a.email }}{% if not a.enabled %} <span class="badge b-rejected">disabled</span>{% endif %}{% if not a.has_password %} <span class="badge b-failed">no app password</span>{% endif %}</td>
+      <td>{{ a.from_name }}</td><td>{{ a.sent_today }}</td><td>{{ a.daily_limit }}</td><td>{{ a.sent }}</td>
+      <td>{{ a.bounce_rate }}%{% if a.bounce_rate > 3 and a.sent >= 20 %} <span class="badge b-failed">high</span>{% endif %}</td>
+      <td>{{ a.reply_rate }}%</td>
+      <td class="small">{% set c = checks.get(a.email) %}{% if c %}<span class="badge {{ 'b-sent' if c.ok else 'b-failed' }}">{{ 'OK' if c.ok else 'Error' }}</span> {{ c.msg }}{% else %}<span class="muted">not tested</span>{% endif %}</td>
+    </tr>
+    {% else %}<tr><td colspan="8" class="muted">Add accounts in accounts.json, then restart the app.</td></tr>{% endfor %}
+    <tr><td><strong>{{ settings.official_inbox or 'OFFICIAL_INBOX not set' }}</strong><div class="small muted">official inbox · reply-to · never sends</div></td><td colspan="6" class="small muted">Replies are read here over IMAP (read-only, nothing gets marked as read).</td>
+      <td class="small">{% set c = checks.get(settings.official_inbox) %}{% if c %}<span class="badge {{ 'b-sent' if c.ok else 'b-failed' }}">{{ 'OK' if c.ok else 'Error' }}</span> {{ c.msg }}{% else %}<span class="muted">not tested</span>{% endif %}</td></tr>
+  </table>
+</div>
+
+<div class="card">
+  <h3>Current sending rules (edit in .env, then restart)</h3>
+  <table>
+    <tr><td>Send window</td><td>{{ settings.send_window_start.strftime('%H:%M') }}–{{ settings.send_window_end.strftime('%H:%M') }}, {{ settings.timezone.key }}</td></tr>
+    <tr><td>Send days</td><td>{% for d in settings.send_days %}{{ ['Mon','Tue','Wed','Thu','Fri','Sat','Sun'][d] }}{{ ', ' if not loop.last }}{% endfor %}</td></tr>
+    <tr><td>Gap between sends</td><td>random {{ settings.min_gap_seconds // 60 }}–{{ settings.max_gap_seconds // 60 }} minutes, accounts take turns</td></tr>
+    <tr><td>Tracking</td><td>{{ settings.tracking_base_url if settings.tracking_enabled else 'off (no TRACKING_BASE_URL / TRACKING_SECRET)' }}</td></tr>
+    <tr><td>Inbox check</td><td>every {{ settings.inbox_check_minutes }} minutes while the app is running</td></tr>
+    <tr><td>Dry run</td><td>{{ 'ON: nothing is really sent' if settings.dry_run else 'off' }}</td></tr>
+  </table>
+</div>
+{% endblock %}

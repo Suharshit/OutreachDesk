@@ -1,0 +1,99 @@
+{% extends "base.html" %}
+{% block content %}
+<div class="row" style="justify-content:space-between">
+  <h1>Dashboard</h1>
+  <form method="get" class="row">
+    <select name="campaign" onchange="this.form.submit()" style="width:auto">
+      <option value="">All campaigns</option>
+      {% for c in campaigns %}<option value="{{ c.id }}" {{ 'selected' if campaign_id == c.id }}>{{ c.name }}</option>{% endfor %}
+    </select>
+  </form>
+</div>
+
+<div class="grid kpis">
+  <div class="kpi"><div class="label">Sent</div><div class="val">{{ s.sent }}</div><div class="sub">{{ s.sent_today }} today · {{ capacity }} slots left today</div></div>
+  <div class="kpi"><div class="label">Delivered</div><div class="val">{{ s.delivered }}</div><div class="sub">sent minus bounced</div></div>
+  <div class="kpi"><div class="label">Bounced</div><div class="val">{{ s.bounced }}</div><div class="sub">{{ s.bounce_rate }}% of sent</div></div>
+  <div class="kpi"><div class="label">Opened</div><div class="val">{{ s.opened }}</div><div class="sub">{% if s.tracked_sent %}{{ s.open_rate }}% of {{ s.tracked_sent }} tracked{% else %}open tracking off{% endif %}</div></div>
+  <div class="kpi"><div class="label">Clicked</div><div class="val">{{ s.clicked }}</div><div class="sub">{% if s.click_tracked_sent %}{{ s.click_rate }}% of {{ s.click_tracked_sent }} tracked{% else %}click tracking off{% endif %}</div></div>
+  <div class="kpi"><div class="label">Replied</div><div class="val">{{ s.replied }}</div><div class="sub">{{ s.reply_rate }}% of delivered</div></div>
+  <div class="kpi"><div class="label">Spam (seed tests)</div><div class="val">{{ seed.spam }}</div><div class="sub">{% if seed.total %}{{ seed.spam_rate }}% of {{ seed.inbox + seed.promotions + seed.spam + seed.missing }} checked · <a href="/deliverability">details</a>{% else %}<a href="/deliverability">run a seed test</a>{% endif %}</div></div>
+  <div class="kpi"><div class="label">Opted out</div><div class="val">{{ s.opted_out }}</div><div class="sub">from reply wording</div></div>
+  <div class="kpi"><div class="label">Awaiting review</div><div class="val"><a href="/review{{ '?campaign=%d' % campaign_id if campaign_id }}">{{ s.pending_review }}</a></div><div class="sub">{{ s.queued }} approved &amp; queued</div></div>
+</div>
+
+<div class="grid two" style="margin-top:16px">
+  <div class="card">
+    <h3>Last 14 days</h3>
+    <canvas id="daily" height="120"></canvas>
+  </div>
+  <div class="card">
+    <h3>Sending accounts</h3>
+    <table>
+      <tr><th>Account</th><th>Today</th><th>Sent</th><th>Bounce</th><th>Replies</th></tr>
+      {% for a in accounts %}
+      <tr>
+        <td>{{ a.email }}{% if not a.enabled %} <span class="badge b-rejected">disabled</span>{% endif %}</td>
+        <td style="min-width:110px">{{ a.sent_today }}/{{ a.daily_limit }}<div class="bar"><span style="width:{{ (100 * a.sent_today / a.daily_limit) if a.daily_limit else 0 }}%"></span></div></td>
+        <td>{{ a.sent }}</td>
+        <td>{{ a.bounced }} <span class="muted small">({{ a.bounce_rate }}%)</span></td>
+        <td>{{ a.replied }} <span class="muted small">({{ a.reply_rate }}%)</span></td>
+      </tr>
+      {% else %}<tr><td colspan="5" class="muted">No accounts configured.</td></tr>{% endfor %}
+    </table>
+    <p class="small muted">
+      Sending window {{ settings.send_window_start.strftime('%H:%M') }}–{{ settings.send_window_end.strftime('%H:%M') }} ({{ settings.timezone.key }}) ·
+      {{ 'inside window now' if in_window else 'outside window now' }}
+      {% if next_send %}· next send not before {{ next_send|lt }}{% endif %}<br>
+      Inbox last checked {{ last_inbox|lt or 'never' }}{% if settings.tracking_enabled %} · tracking synced {{ last_sync|lt or 'never' }}{% endif %}
+    </p>
+  </div>
+</div>
+
+<div class="card">
+  <div class="tabs" id="tabs">
+    <a href="#" data-t="replied" class="on">Replied ({{ replied|length }})</a>
+    <a href="#" data-t="opened">Opened ({{ opened|length }})</a>
+    <a href="#" data-t="clicked">Clicked ({{ clicked|length }})</a>
+    <a href="#" data-t="bounced">Bounced ({{ bounced|length }})</a>
+    <a href="#" data-t="quiet">No engagement after 5 days ({{ quiet|length }})</a>
+  </div>
+  {% macro list(items, col, extra) %}
+  <table>
+    <tr><th>Founder</th><th>Company</th><th>Email</th><th>Campaign</th><th>From</th><th>{{ extra }}</th><th>When</th></tr>
+    {% for e in items %}
+    <tr>
+      <td><a href="/emails/{{ e.id }}">{{ e.founder_name or '—' }}</a></td><td>{{ e.company }}</td><td>{{ e.to_email }}</td>
+      <td class="small">{{ e.campaign }}</td><td class="small">{{ e.sent_from }}</td>
+      <td class="small">{% if col == 'replied_at' %}{{ (e.reply_snippet or '')[:120] }}{% elif col == 'first_opened_at' %}{{ e.open_count }} open(s){% elif col == 'first_clicked_at' %}{{ e.click_count }} click(s){% elif col == 'bounced_at' %}{{ (e.bounce_reason or '')[:120] }}{% else %}sent {{ e.sent_at|lt }}{% endif %}</td>
+      <td class="small">{{ e[col]|lt }}</td>
+    </tr>
+    {% else %}<tr><td colspan="7" class="muted">Nothing yet.</td></tr>{% endfor %}
+  </table>
+  {% endmacro %}
+  <div data-p="replied">{{ list(replied, 'replied_at', 'Reply') }}</div>
+  <div data-p="opened" hidden>{{ list(opened, 'first_opened_at', 'Opens') }}</div>
+  <div data-p="clicked" hidden>{{ list(clicked, 'first_clicked_at', 'Clicks') }}</div>
+  <div data-p="bounced" hidden>{{ list(bounced, 'bounced_at', 'Reason') }}</div>
+  <div data-p="quiet" hidden>{{ list(quiet, 'sent_at', 'Status') }}<p class="small muted">No open, click or reply after 5 days. Follow-up candidates; if a whole batch from one account looks like this, run a seed test for that account.</p></div>
+</div>
+
+<script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.1/dist/chart.umd.min.js"></script>
+<script>
+document.querySelectorAll('#tabs a').forEach(a => a.onclick = ev => {
+  ev.preventDefault();
+  document.querySelectorAll('#tabs a').forEach(x => x.classList.toggle('on', x === a));
+  document.querySelectorAll('[data-p]').forEach(p => p.hidden = p.dataset.p !== a.dataset.t);
+});
+const s = {{ series|tojson }};
+if (window.Chart) new Chart(document.getElementById('daily'), {
+  type: 'bar',
+  data: { labels: s.labels, datasets: [
+    { label: 'Sent', data: s.sent, backgroundColor: '#6366f1' },
+    { label: 'Opened', data: s.opened, backgroundColor: '#22c55e' },
+    { label: 'Replied', data: s.replied, backgroundColor: '#f59e0b' },
+    { label: 'Bounced', data: s.bounced, backgroundColor: '#ef4444' } ] },
+  options: { responsive: true, plugins: { legend: { position: 'bottom' } }, scales: { y: { beginAtZero: true, ticks: { precision: 0 } } } }
+});
+</script>
+{% endblock %}

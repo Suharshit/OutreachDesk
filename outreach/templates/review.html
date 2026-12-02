@@ -1,0 +1,66 @@
+{% extends "base.html" %}
+{% block content %}
+<div class="row" style="justify-content:space-between">
+  <h1>Review queue <span class="muted" style="font-weight:400">({{ items|length }})</span></h1>
+  <form method="get" class="row">
+    <select name="campaign" onchange="this.form.submit()" style="width:auto">
+      <option value="">All campaigns</option>
+      {% for c in campaigns %}<option value="{{ c.id }}" {{ 'selected' if campaign_id == c.id }}>{{ c.name }}</option>{% endfor %}
+    </select>
+  </form>
+</div>
+<p class="muted">Nothing leaves until you approve it. Approved emails go out one at a time inside the send window, rotating across your accounts within their daily limits.</p>
+
+{% if items %}
+<form id="bulk" method="post" action="/review/approve" class="card row">
+  <input type="hidden" name="back_to" value="{{ here }}">
+  <button type="button" class="btn ghost small" onclick="document.querySelectorAll('input[form=bulk]').forEach(x=>x.checked=true)">Tick all</button>
+  <button type="button" class="btn ghost small" onclick="document.querySelectorAll('input[form=bulk]').forEach(x=>x.checked=x.dataset.clean==='1')">Tick only ones without warnings</button>
+  <button class="btn ok small">Approve ticked</button>
+  <span class="small muted">Save any edits on a card before bulk-approving it.</span>
+</form>
+{% endif %}
+
+{% for e in items %}
+<div class="card" id="e{{ e.id }}">
+  <form method="post" action="/emails/{{ e.id }}/save">
+    <input type="hidden" name="back_to" value="{{ here }}">
+    <div class="review-card">
+      <dl class="meta">
+        <dt><label style="margin:0"><input type="checkbox" name="ids" value="{{ e.id }}" form="bulk" data-clean="{{ '0' if e.warnings or e.contacted else '1' }}"> Select</label></dt>
+        <dt>Founder</dt><dd><strong>{{ e.founder_name or '—' }}</strong></dd>
+        <dt>Company</dt><dd>{{ e.company or '—' }}</dd>
+        <dt>To</dt><dd>{{ e.to_email }}</dd>
+        <dt>Campaign</dt><dd>{{ e.campaign }}</dd>
+        <dt>Send from</dt>
+        <dd><select name="sender_account">
+          <option value="">Auto (least used today)</option>
+          {% for a in accounts %}<option value="{{ a.email }}" {{ 'selected' if e.sender_account == a.email }}>{{ a.email }}</option>{% endfor %}
+        </select></dd>
+        {% if e.notes %}<dt>Research notes</dt><dd class="notes">{{ e.notes }}</dd>{% endif %}
+        {% if e.contacted %}<dd class="warnlist">Also in campaign(s): {% for x in e.contacted %}#{{ x.campaign_id }} ({{ x.status }}){{ ', ' if not loop.last }}{% endfor %}</dd>{% endif %}
+      </dl>
+      <div>
+        <label style="margin-top:0">Subject</label>
+        <input type="text" name="subject" value="{{ e.subject }}">
+        <label>Body <span class="small">(signature of the sending account is added automatically; {{ '{{first_name}}' }} and {{ '{{company}}' }} are filled in)</span></label>
+        <textarea name="body">{{ e.body }}</textarea>
+        <details style="margin-top:8px"><summary class="small">Preview as the founder will see it</summary>
+          <div class="body-pre small" style="margin-top:6px"><strong>{{ e.preview_subject }}</strong>
+
+{{ e.preview_body }}</div></details>
+        {% if e.warnings %}<div class="warnlist"><ul>{% for w in e.warnings %}<li>{{ w }}</li>{% endfor %}</ul></div>{% endif %}
+        <div class="row end" style="margin-top:8px">
+          <button class="btn bad small" name="action" value="reject">Reject</button>
+          <button class="btn ghost small" name="action" value="test" title="Sends a [TEST] copy to {{ settings.official_inbox or 'your official inbox' }}">Send test to me</button>
+          <button class="btn ghost small" name="action" value="save">Save</button>
+          <button class="btn ok" name="action" value="approve">Approve</button>
+        </div>
+      </div>
+    </div>
+  </form>
+</div>
+{% else %}
+<div class="card muted">Queue is empty. Ask Claude to add drafts (Outreach Desk MCP), or import a CSV on a campaign page.</div>
+{% endfor %}
+{% endblock %}

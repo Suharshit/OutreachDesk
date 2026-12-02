@@ -1,0 +1,46 @@
+{% extends "base.html" %}
+{% block content %}
+<p class="small"><a href="/campaigns/{{ e.campaign_id }}">← {{ e.campaign }}</a></p>
+<div class="row" style="justify-content:space-between">
+  <h1>{{ e.founder_name or e.to_email }} <span class="badge b-{{ e.status }}">{{ e.status.replace('_',' ') }}</span></h1>
+  <form method="post" action="/emails/{{ e.id }}/action" class="row">
+    {% if e.status == 'pending_review' %}<button class="btn ok small" name="action" value="approve">Approve</button><button class="btn bad small" name="action" value="reject">Reject</button>{% endif %}
+    {% if e.status == 'approved' %}<button class="btn small" name="action" value="send_now" onclick="return confirm('Send this email now, outside the normal pacing?')">Send now</button><button class="btn ghost small" name="action" value="unapprove">Back to review</button>{% endif %}
+    {% if e.status == 'failed' %}<button class="btn small" name="action" value="retry">Retry</button>{% endif %}
+    {% if e.status == 'rejected' %}<button class="btn ghost small" name="action" value="restore">Restore to review</button>{% endif %}
+  </form>
+</div>
+<div class="grid two">
+  <div class="card">
+    <dl class="meta">
+      <dt>To</dt><dd>{{ e.to_email }}{% if e.company %} · {{ e.company }}{% endif %}</dd>
+      <dt>Sent from</dt><dd>{{ e.sent_from or e.sender_account or 'auto' }}</dd>
+      <dt>Subject</dt><dd><strong>{{ e.subject }}</strong></dd>
+    </dl>
+    <div class="body-pre">{{ e.body }}</div>
+    {% if warnings and e.status in ('pending_review','approved') %}<div class="warnlist"><ul>{% for w in warnings %}<li>{{ w }}</li>{% endfor %}</ul></div>{% endif %}
+    {% if e.notes %}<h3 style="margin-top:12px">Research notes</h3><div class="notes">{{ e.notes }}</div>{% endif %}
+    {% if e.status in ('pending_review','rejected') %}<p><a href="/review?campaign={{ e.campaign_id }}#e{{ e.id }}">Edit in review queue →</a></p>{% endif %}
+  </div>
+  <div class="card">
+    <dl class="meta">
+      <dt>Sent</dt><dd>{{ e.sent_at|lt or '—' }}</dd>
+      <dt>Opened</dt><dd>{% if e.first_opened_at %}{{ e.first_opened_at|lt }} (×{{ e.open_count }}, last {{ e.last_opened_at|lt }}){% elif e.track_opens %}not yet{% else %}not tracked{% endif %}</dd>
+      <dt>Clicked</dt><dd>{% if e.first_clicked_at %}{{ e.first_clicked_at|lt }} (×{{ e.click_count }}){% elif e.track_clicks %}not yet{% else %}not tracked{% endif %}</dd>
+      <dt>Replied</dt><dd>{{ e.replied_at|lt or '—' }}{% if e.opted_out %} · <strong>opted out</strong>{% endif %}</dd>
+      {% if e.reply_snippet %}<dd class="notes">{{ e.reply_snippet }}</dd>{% endif %}
+      {% if e.bounced_at %}<dt>Bounced</dt><dd>{{ e.bounced_at|lt }} — {{ e.bounce_reason }}</dd>{% endif %}
+      {% if e.error %}<dt>Error</dt><dd style="color:var(--bad)">{{ e.error }}</dd>{% endif %}
+    </dl>
+    <h3>Timeline</h3>
+    <ul class="timeline">
+      {% for ev in events %}
+      <li><strong>{{ ev.type.replace('_',' ') }}</strong>{% if not ev.counted %} <span class="muted small">(ignored: within {{ settings.open_ignore_seconds }}s of sending)</span>{% endif %}
+        <span class="muted small">· {{ ev.at|lt('%d %b %Y %H:%M:%S') }}</span>
+        {% if ev.detail %}<div class="small">{{ ev.detail[:300] }}</div>{% endif %}
+        {% if ev.user_agent %}<div class="small muted">{{ ev.user_agent[:120] }}</div>{% endif %}</li>
+      {% endfor %}
+    </ul>
+  </div>
+</div>
+{% endblock %}

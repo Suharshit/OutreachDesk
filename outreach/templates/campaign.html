@@ -1,0 +1,90 @@
+{% extends "base.html" %}
+{% block content %}
+<div class="row" style="justify-content:space-between">
+  <h1>{{ c.name }}</h1>
+  <div class="row">
+    <a class="btn ghost small" href="/?campaign={{ c.id }}">Dashboard for this campaign</a>
+    <a class="btn ghost small" href="/campaigns/{{ c.id }}/export.csv">Export CSV</a>
+    {% if s.pending_review %}<a class="btn small" href="/review?campaign={{ c.id }}">Review {{ s.pending_review }} draft(s)</a>{% endif %}
+  </div>
+</div>
+<p class="muted">{{ c.notes }}</p>
+
+<div class="grid kpis">
+  <div class="kpi"><div class="label">In review</div><div class="val">{{ s.pending_review }}</div></div>
+  <div class="kpi"><div class="label">Queued</div><div class="val">{{ s.queued }}</div></div>
+  <div class="kpi"><div class="label">Sent</div><div class="val">{{ s.sent }}</div></div>
+  <div class="kpi"><div class="label">Opened</div><div class="val">{{ s.opened }}</div><div class="sub">{{ s.open_rate }}%</div></div>
+  <div class="kpi"><div class="label">Clicked</div><div class="val">{{ s.clicked }}</div><div class="sub">{{ s.click_rate }}%</div></div>
+  <div class="kpi"><div class="label">Replied</div><div class="val">{{ s.replied }}</div><div class="sub">{{ s.reply_rate }}%</div></div>
+  <div class="kpi"><div class="label">Bounced</div><div class="val">{{ s.bounced }}</div><div class="sub">{{ s.bounce_rate }}%</div></div>
+</div>
+
+<div class="card" style="margin-top:16px">
+  <div class="row" style="justify-content:space-between">
+    <div class="tabs">
+      <a href="?status=all" class="{{ 'on' if status == 'all' }}">All</a>
+      {% for st in statuses %}<a href="?status={{ st }}" class="{{ 'on' if status == st }}">{{ st.replace('_', ' ') }}</a>{% endfor %}
+    </div>
+    <form method="get" class="row"><input type="hidden" name="status" value="{{ status }}"><input type="text" name="q" value="{{ q }}" placeholder="Search name, email, company, subject" style="width:280px"></form>
+  </div>
+  <form method="post" action="/campaigns/{{ c.id }}/bulk">
+    <div class="row" style="margin-bottom:8px">
+      <select name="action" style="width:auto">
+        <option value="approve">Approve selected</option>
+        <option value="unapprove">Move approved back to review</option>
+        <option value="reject">Reject selected</option>
+        <option value="retry">Retry failed</option>
+        <option value="restore">Restore rejected to review</option>
+      </select>
+      <button class="btn small">Apply</button>
+      <span class="small muted">{{ emails|length }} shown</span>
+    </div>
+    <div style="overflow:auto">
+    <table>
+      <tr><th><input type="checkbox" onclick="document.querySelectorAll('input[name=ids]').forEach(x=>x.checked=this.checked)"></th>
+        <th>#</th><th>Founder</th><th>Company</th><th>Email</th><th>Subject</th><th>Status</th><th>From</th><th>Sent</th><th>Opened</th><th>Clicked</th><th>Replied</th></tr>
+      {% for e in emails %}
+      <tr>
+        <td><input type="checkbox" name="ids" value="{{ e.id }}"></td>
+        <td class="small muted">{{ e.id }}</td>
+        <td><a href="/emails/{{ e.id }}">{{ e.founder_name or '—' }}</a></td>
+        <td>{{ e.company }}</td><td class="small">{{ e.to_email }}</td>
+        <td class="small">{{ e.subject[:60] }}</td>
+        <td><span class="badge b-{{ e.status }}">{{ e.status.replace('_', ' ') }}</span>{% if e.opted_out %} <span class="badge b-rejected">opted out</span>{% endif %}
+            {% if e.error %}<div class="small" style="color:var(--bad)">{{ e.error[:80] }}</div>{% endif %}</td>
+        <td class="small">{{ e.sent_from or e.sender_account or 'auto' }}</td>
+        <td class="small">{{ e.sent_at|lt }}</td>
+        <td class="small">{% if e.first_opened_at %}{{ e.first_opened_at|lt }} ×{{ e.open_count }}{% endif %}</td>
+        <td class="small">{% if e.first_clicked_at %}{{ e.first_clicked_at|lt }} ×{{ e.click_count }}{% endif %}</td>
+        <td class="small">{{ e.replied_at|lt }}</td>
+      </tr>
+      {% else %}<tr><td colspan="12" class="muted">No emails here.</td></tr>{% endfor %}
+    </table>
+    </div>
+  </form>
+</div>
+
+<div class="grid two">
+  <div class="card">
+    <h3>Import drafts from CSV (instead of Claude)</h3>
+    <form method="post" action="/campaigns/{{ c.id }}/import" enctype="multipart/form-data" class="row">
+      <input type="file" name="file" accept=".csv" required>
+      <button class="btn small">Import to review queue</button>
+    </form>
+    <p class="small muted">Columns: founder_name, email, company, subject, body, and optionally sender_account, notes.</p>
+  </div>
+  <div class="card">
+    <h3>Campaign settings</h3>
+    <form method="post" action="/campaigns/{{ c.id }}/settings">
+      <label>Name</label><input type="text" name="name" value="{{ c.name }}">
+      <label>Notes</label><input type="text" name="notes" value="{{ c.notes }}">
+      <label><input type="checkbox" name="track_opens" value="1" {{ 'checked' if c.track_opens }}> Track opens</label>
+      <label><input type="checkbox" name="track_clicks" value="1" {{ 'checked' if c.track_clicks }}> Track clicks</label>
+      <label>Status</label>
+      <select name="status"><option value="active" {{ 'selected' if c.status == 'active' }}>active (queued emails send)</option><option value="archived" {{ 'selected' if c.status == 'archived' }}>archived (queued emails hold)</option></select>
+      <div class="row end" style="margin-top:8px"><button class="btn small">Save</button></div>
+    </form>
+  </div>
+</div>
+{% endblock %}

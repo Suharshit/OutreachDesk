@@ -1,0 +1,32 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{% block title %}Outreach Desk{% endblock %}</title>
+<link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+<header class="top">
+  <a class="brand" href="/">Outreach Desk</a>
+  <nav>
+    <a href="/" class="{{ 'on' if request.url.path == '/' }}">Dashboard</a>
+    <a href="/review" class="{{ 'on' if request.url.path.startswith('/review') }}">Review{% if pending_count %} <span class="pill">{{ pending_count }}</span>{% endif %}</a>
+    <a href="/campaigns" class="{{ 'on' if request.url.path.startswith('/campaigns') }}">Campaigns</a>
+    <a href="/accounts" class="{{ 'on' if request.url.path.startswith('/accounts') }}">Accounts &amp; sending</a>
+    <a href="/deliverability" class="{{ 'on' if request.url.path.startswith('/deliverability') }}">Deliverability</a>
+  </nav>
+  <form method="post" action="/sync" class="sync">
+    <input type="hidden" name="back_to" value="{{ here }}">
+    <button class="btn small">Check replies &amp; tracking now</button>
+  </form>
+</header>
+{% if paused %}<div class="banner warn">Sending is paused. Approved emails wait in the queue. <form method="post" action="/resume" class="inline"><button class="btn small">Resume</button></form></div>{% endif %}
+{% if settings.dry_run %}<div class="banner info">DRY_RUN is on: nothing is really sent. Set DRY_RUN=false in .env when ready.</div>{% endif %}
+{% if not settings.accounts %}<div class="banner warn">No sending accounts yet. Copy accounts.example.json to accounts.json and add your Gmail app passwords.</div>{% endif %}
+{% if msg %}<div class="banner ok">{{ msg }}</div>{% endif %}
+<main>
+{% block content %}{% endblock %}
+</main>
+</body>
+</html>
