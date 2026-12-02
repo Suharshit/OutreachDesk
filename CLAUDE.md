@@ -3,7 +3,7 @@
 In-house cold email tool for Suharshit (solo LinkedIn ghostwriting and newsletter service). Claude writes personalised emails to founders through MCP. Suharshit reviews them by hand. The app then sends from 3 Gmail accounts and tracks results. Everything is free. It is **hosted on Vercel with Neon Postgres** and still runs locally with SQLite for development and tests.
 
 ## Architecture (keep it this way unless asked)
-- **Sending accounts:** suharshitsingh, suharshitsachdeva, noorplazzz (Gmail, 10–15 a day each). They send cold email only.
+- **Sending accounts:** suharshitsingh, suharshitsachdeva, suharshit21 (Gmail, 10–15 a day each). They send cold email only.
 - **Official inbox:** suharshit123@gmail.com. It is set as `Reply-To` on every email, is read over IMAP only, and **never sends cold email**.
 - Python 3.12 (3.11+ locally), FastAPI + Jinja (server-rendered, no JS framework), and Gmail SMTP/IMAP with app passwords.
 - **Two modes, one codebase.** The database backend is chosen by `DATABASE_URL`:

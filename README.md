@@ -6,7 +6,7 @@ An in-house cold email desk for the setup in your diagram: three sending Gmail a
 
 ```
 Claude ──(MCP: add_drafts)──▶ Review queue ──(you approve)──▶ Sender, which rotates across
-                                                              suharshitsingh / suharshitsachdeva / noorplazzz
+                                                              suharshitsingh / suharshitsachdeva / suharshit21  
                                                               (10–15 a day each, random gaps, office hours)
                                                                       │
 Founder replies ──Reply-To──▶ suharshit123 ◀──IMAP, read-only── Reply / bounce / opt-out detection
@@ -45,7 +45,7 @@ pip install -r requirements.txt
 ```
 
 ### 2. Gmail app passwords (all 4 accounts)
-For each of suharshitsingh, suharshitsachdeva, noorplazzz **and** suharshit123:
+For each of suharshitsingh, suharshitsachdeva, suharshit21 **and** suharshit123:
 1. Turn on 2-Step Verification (myaccount.google.com → Security).
 2. Go to myaccount.google.com/apppasswords, create one called "Outreach Desk", and copy the 16 characters.
 
