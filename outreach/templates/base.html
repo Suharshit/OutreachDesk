@@ -23,7 +23,7 @@
   {% if user %}<span class="small" style="color:#cbd5e1">{{ user }} · <a href="/logout" style="color:#cbd5e1">Sign out</a></span>{% endif %}
 </header>
 {% if paused %}<div class="banner warn">Sending is paused. Approved emails wait in the queue. <form method="post" action="/resume" class="inline"><button class="btn small">Resume</button></form></div>{% endif %}
-{% if settings.dry_run %}<div class="banner info">DRY_RUN is on: nothing is really sent. Set DRY_RUN=false in .env when ready.</div>{% endif %}
+{% if settings.dry_run %}<div class="banner info">DRY_RUN is on: nothing is really sent. Set DRY_RUN=false {{ 'in Vercel → Settings → Environment Variables, then redeploy' if settings.on_vercel else 'in .env' }} when ready.</div>{% endif %}
 {% if not settings.accounts %}<div class="banner warn">No sending accounts yet. Copy accounts.example.json to accounts.json and add your Gmail app passwords.</div>{% endif %}
 {% if msg %}<div class="banner ok">{{ msg }}</div>{% endif %}
 <main>
